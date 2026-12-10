@@ -52,7 +52,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   await client.start();
 }
 
-// The message debugger (D1, observe only): `java -jar targetcore-tools.jar dap` per session.
+// The message debugger (observe, break and step): `java -jar targetcore-tools.jar dap` per session.
 class DebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
   constructor(private readonly context: vscode.ExtensionContext) {}
 

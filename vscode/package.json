@@ -119,7 +119,7 @@
         "configurationSnippets": [
           {
             "label": "TargetCore: Attach to node",
-            "description": "Observe a running node's pumps, queues and traffic (D1)",
+            "description": "Observe a running node's pumps, queues and traffic, and break on messages",
             "body": {
               "type": "targetcore",
               "request": "attach",

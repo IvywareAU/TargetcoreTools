@@ -32,6 +32,7 @@ public abstract class AbstractDebugLink implements DebugLink {
     private List<Record> assembled = new ArrayList<>();
     private int nextPart = 1;
     private volatile Consumer<List<Record>> trafficListener = r -> { };
+    private volatile Consumer<List<Record>> stopListener = r -> { };
     private volatile boolean closed;
 
     /** Sends one request message to the node. Called on the link thread. */
@@ -90,6 +91,11 @@ public abstract class AbstractDebugLink implements DebugLink {
         this.trafficListener = listener == null ? r -> { } : listener;
     }
 
+    @Override
+    public void setStopListener(Consumer<List<Record>> listener) {
+        this.stopListener = listener == null ? r -> { } : listener;
+    }
+
     /** {@code -Dtargetcore.debug.trace=true} prints every request and received message to stderr. */
     static final boolean TRACE = Boolean.getBoolean("targetcore.debug.trace");
 
@@ -110,6 +116,10 @@ public abstract class AbstractDebugLink implements DebugLink {
     private void handle(String msgId, List<Record> records) {
         if (msgId.equals(DebugModel.TRAFFIC)) {
             trafficListener.accept(records);
+            return;
+        }
+        if (msgId.equals(DebugModel.STOP)) {
+            stopListener.accept(records);
             return;
         }
         if (!msgId.equals(DebugModel.REPLY) || records.isEmpty()) return;

@@ -22,6 +22,12 @@ public interface DebugLink extends AutoCloseable {
     /** Receives each {@code DbgTraffic} batch. Called on a link thread; keep it short. */
     void setTrafficListener(Consumer<List<Record>> listener);
 
+    /**
+     * Receives each {@code DbgStop} batch (v1). Called on the link thread: a listener must not
+     * wait there for a reply to a request it sends, since replies arrive on the same thread.
+     */
+    void setStopListener(Consumer<List<Record>> listener);
+
     /** Closes the link. Does not send {@code DbgBye}; see {@link DebugSession#detach}. */
     @Override
     void close();

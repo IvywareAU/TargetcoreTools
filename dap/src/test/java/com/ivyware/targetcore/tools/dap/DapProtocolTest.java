@@ -18,15 +18,27 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.lsp4j.debug.ConfigurationDoneArguments;
+import org.eclipse.lsp4j.debug.ContinueArguments;
 import org.eclipse.lsp4j.debug.DisconnectArguments;
 import org.eclipse.lsp4j.debug.EvaluateArguments;
+import org.eclipse.lsp4j.debug.FunctionBreakpoint;
 import org.eclipse.lsp4j.debug.InitializeRequestArguments;
+import org.eclipse.lsp4j.debug.NextArguments;
 import org.eclipse.lsp4j.debug.OutputEventArguments;
 import org.eclipse.lsp4j.debug.PauseArguments;
+import org.eclipse.lsp4j.debug.Scope;
+import org.eclipse.lsp4j.debug.ScopesArguments;
+import org.eclipse.lsp4j.debug.SetFunctionBreakpointsArguments;
+import org.eclipse.lsp4j.debug.StackFrame;
+import org.eclipse.lsp4j.debug.StackTraceArguments;
+import org.eclipse.lsp4j.debug.StoppedEventArguments;
 import org.eclipse.lsp4j.debug.TerminatedEventArguments;
 import org.eclipse.lsp4j.debug.Thread;
+import org.eclipse.lsp4j.debug.Variable;
+import org.eclipse.lsp4j.debug.VariablesArguments;
 import org.eclipse.lsp4j.debug.launch.DSPLauncher;
 import org.eclipse.lsp4j.debug.services.IDebugProtocolClient;
 import org.eclipse.lsp4j.debug.services.IDebugProtocolServer;
@@ -41,8 +53,16 @@ class DapProtocolTest {
         final CountDownLatch initialized = new CountDownLatch(1);
         final CountDownLatch terminated = new CountDownLatch(1);
         volatile CountDownLatch outputs = new CountDownLatch(0);
+        final LinkedBlockingQueue<StoppedEventArguments> stopped = new LinkedBlockingQueue<>();
 
         @Override public void initialized() { initialized.countDown(); }
+        @Override public void stopped(StoppedEventArguments args) { stopped.add(args); }
+
+        StoppedEventArguments nextStop() throws InterruptedException {
+            StoppedEventArguments e = stopped.poll(10, TimeUnit.SECONDS);
+            if (e == null) throw new AssertionError("no stopped event");
+            return e;
+        }
         @Override public void output(OutputEventArguments args) { output.add(args); outputs.countDown(); }
         @Override public void terminated(TerminatedEventArguments args) { terminated.countDown(); }
     }
@@ -71,6 +91,9 @@ class DapProtocolTest {
 
         var caps = dap.initialize(new InitializeRequestArguments()).get(10, TimeUnit.SECONDS);
         assertTrue(caps.getSupportsConfigurationDoneRequest());
+        assertTrue(caps.getSupportsFunctionBreakpoints());
+        assertTrue(caps.getSupportsConditionalBreakpoints());
+        assertTrue(caps.getSupportsHitConditionalBreakpoints());
         dap.attach(Map.of("port", 7790, "address", "Lan.Debug", "sourceRoots", List.of(LAN.toString())))
                 .get(60, TimeUnit.SECONDS);
         assertTrue(client.initialized.await(5, TimeUnit.SECONDS));
@@ -104,20 +127,126 @@ class DapProtocolTest {
         assertEquals(103, line.getLine());
         assertTrue(client.output.get(before + 1).getOutput().contains("3 traffic event(s) dropped"));
 
-        // D2 requests are refused, not faked.
-        ExecutionException pause = assertThrows(ExecutionException.class,
-                () -> dap.pause(new PauseArguments()).get(5, TimeUnit.SECONDS));
-        assertTrue(pause.getCause().getMessage().contains("not supported in D1"));
+        // D2: a message breakpoint, a stop, its hop stack and fields, a step, continue, pause.
+        var fba = new SetFunctionBreakpointsArguments();
+        FunctionBreakpoint hello = new FunctionBreakpoint();
+        hello.setName("P2Pmsg_LanHello");
+        hello.setCondition("corr == 7");
+        FunctionBreakpoint nope = new FunctionBreakpoint();
+        nope.setName("P2Pmsg_NoSuch");
+        fba.setBreakpoints(new FunctionBreakpoint[] {hello, nope});
+        var bps = dap.setFunctionBreakpoints(fba).get(30, TimeUnit.SECONDS).getBreakpoints();
+        assertTrue(bps[0].isVerified(), bps[0].getMessage());
+        assertTrue(bps[0].getSource().getPath().endsWith("LanMsg.h"));
+        assertEquals(103, bps[0].getLine());
+        assertFalse(bps[1].isVerified());
+        assertTrue(bps[1].getMessage().contains("not defined"), bps[1].getMessage());
+        assertEquals(List.of("LanHello"), node.breakTopics);
+
+        // corr == 8 fails the condition: the adapter lets it through. A pump holds one message at a time.
+        node.pushStop(FakeDebugLink.stop(1, 100, "Lan", "break", "LanHello", "corr:uint64=8"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!node.requests.contains("DbgResume continue\t100\n")) {
+            assertTrue(System.nanoTime() < deadline, "corr == 8 was not let through: " + node.requests);
+            java.lang.Thread.sleep(20);
+        }
+        node.pushStop(FakeDebugLink.stop(2, 100, "Lan", "break", "LanHello", "corr:uint64=7;h/ver:uint64=3"));
+        StoppedEventArguments st = client.nextStop();
+        assertEquals("function breakpoint", st.getReason());
+        assertEquals(100, st.getThreadId());
+        assertEquals(List.of(bps[0].getId()), Arrays.asList(st.getHitBreakpointIds()));
+
+        var sta = new StackTraceArguments();
+        sta.setThreadId(100);
+        StackFrame[] frames = dap.stackTrace(sta).get(30, TimeUnit.SECONDS).getStackFrames();
+        assertEquals(3, frames.length, Arrays.toString(frames));
+        assertTrue(frames[0].getName().startsWith("LanNode::OnLanHello"), frames[0].getName());
+        assertTrue(frames[0].getSource().getPath().endsWith("LanNode.cpp"));
+        assertEquals("Lan.Client (origin)", frames[2].getName());
+
+        var sa = new ScopesArguments();
+        sa.setFrameId(frames[0].getId());
+        Scope[] scopes = dap.scopes(sa).get(10, TimeUnit.SECONDS).getScopes();
+        assertEquals(List.of("Fields", "Message"), Arrays.stream(scopes).map(Scope::getName).toList());
+        Variable[] fields = vars(dap, scopes[0].getVariablesReference());
+        assertEquals(List.of("corr=7", "h={1 fields}"), Arrays.stream(fields).map(v -> v.getName() + "=" + v.getValue()).toList());
+        assertEquals("ver=3", Arrays.stream(vars(dap, fields[1].getVariablesReference()))
+                .map(v -> v.getName() + "=" + v.getValue()).findFirst().orElseThrow());
+        Variable[] msg = vars(dap, scopes[1].getVariablesReference());
+        assertEquals("P2Pmsg_LanHello  (\"LanHello\")", msg[0].getValue());
+
+        var na = new NextArguments();
+        na.setThreadId(100);
+        dap.next(na).get(10, TimeUnit.SECONDS);
+        assertTrue(node.requests.contains("DbgResume step\t100\n"));
+        node.pushStop(FakeDebugLink.stop(3, 100, "Lan", "step", "LanPeerSeen", ""));
+        assertEquals("step", client.nextStop().getReason());
+
+        var ca = new ContinueArguments();
+        ca.setThreadId(100);
+        assertTrue(dap.continue_(ca).get(10, TimeUnit.SECONDS).getAllThreadsContinued());
+        assertTrue(node.requests.contains("DbgResume continue\tall\n"));
+
+        dap.pause(new PauseArguments()).get(10, TimeUnit.SECONDS);
+        StoppedEventArguments p = client.nextStop();
+        assertEquals("pause", p.getReason());
+        assertTrue(p.getAllThreadsStopped());
+        sta.setThreadId(101);
+        assertTrue(dap.stackTrace(sta).get(10, TimeUnit.SECONDS).getStackFrames()[0].getName()
+                .contains("no message held yet"), "a paused pump with nothing held waits");
+        dap.continue_(ca).get(10, TimeUnit.SECONDS);
 
         // Disconnect detaches; the node is told and the link closed; the node is not terminated.
         dap.disconnect(new DisconnectArguments()).get(10, TimeUnit.SECONDS);
         assertTrue(client.terminated.await(5, TimeUnit.SECONDS));
         // DbgPumps also comes from the 2 s thread refresh, so it is checked by count, not position.
-        assertEquals(List.of("DbgHello", "DbgTree", "DbgWatch 1", "DbgWatch 0", "DbgBye"),
-                node.requests.stream().filter(r -> !r.equals("DbgPumps")).toList());
+        // DbgTree also comes from the hop stack (the hub's class), so it is left out like DbgPumps.
+        assertEquals(List.of("DbgHello", "DbgWatch 1", "DbgBreak bp\tLanHello\n", "DbgResume continue\t100\n",
+                        "DbgResume step\t100\n", "DbgResume continue\tall\n", "DbgPause", "DbgResume continue\tall\n",
+                        "DbgWatch 0", "DbgBye"),
+                node.requests.stream().filter(r -> !r.equals("DbgPumps") && !r.equals("DbgTree")).toList());
         assertTrue(node.requests.stream().filter(r -> r.equals("DbgPumps")).count() >= 3, node.requests.toString());
         assertEquals("DbgBye", node.requests.getLast());
         assertTrue(node.closed);
+    }
+
+    @Test
+    void aV0NodeServesNoBreakpoints() throws Exception {
+        FakeDebugLink node = new FakeDebugLink();
+        node.breaks = false;
+        var serverIn = new PipedInputStream(1 << 20);
+        var clientOut = new PipedOutputStream(serverIn);
+        var clientIn = new PipedInputStream(1 << 20);
+        var serverOut = new PipedOutputStream(clientIn);
+        var server = new TargetcoreDebugServer((args, log) -> node, System.err);
+        var sl = DSPLauncher.createServerLauncher(server, serverIn, serverOut);
+        server.connect(sl.getRemoteProxy());
+        sl.startListening();
+        Client client = new Client();
+        var cl = DSPLauncher.createClientLauncher(client, clientIn, clientOut);
+        cl.startListening();
+        IDebugProtocolServer dap = cl.getRemoteProxy();
+        dap.initialize(new InitializeRequestArguments()).get(10, TimeUnit.SECONDS);
+        dap.attach(Map.of("port", 7790, "address", "Lan.Debug")).get(30, TimeUnit.SECONDS);
+        assertTrue(client.output.getFirst().getOutput().contains("serves no breakpoints"));
+
+        var fba = new SetFunctionBreakpointsArguments();
+        FunctionBreakpoint b = new FunctionBreakpoint();
+        b.setName("LanHello");
+        fba.setBreakpoints(new FunctionBreakpoint[] {b});
+        var bps = dap.setFunctionBreakpoints(fba).get(10, TimeUnit.SECONDS).getBreakpoints();
+        assertFalse(bps[0].isVerified());
+        ExecutionException pause = assertThrows(ExecutionException.class,
+                () -> dap.pause(new PauseArguments()).get(5, TimeUnit.SECONDS));
+        assertTrue(pause.getCause().getMessage().contains("serves no breakpoints"));
+        assertFalse(node.requests.stream().anyMatch(r -> r.startsWith("DbgBreak") || r.startsWith("DbgPause")));
+        dap.disconnect(new DisconnectArguments()).get(10, TimeUnit.SECONDS);
+    }
+
+    private static Variable[] vars(IDebugProtocolServer dap, int ref) throws Exception {
+        var va = new VariablesArguments();
+        va.setVariablesReference(ref);
+        return dap.variables(va).get(10, TimeUnit.SECONDS).getVariables();
     }
 
     private static String eval(IDebugProtocolServer dap, String expr) throws Exception {

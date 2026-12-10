@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-/** Typed views of debug-hub records (docs/debug-hub-v0.md §2). */
+/** Typed views of debug-hub records (docs/debug-hub-v0.md §2, debug-hub-v1.md §3-4). */
 public final class DebugModel {
     private DebugModel() {}
 
@@ -16,9 +16,16 @@ public final class DebugModel {
     public static final String PUMPS = "DbgPumps";
     public static final String WATCH = "DbgWatch";
     public static final String BYE = "DbgBye";
+    /** v1 requests (break and step). */
+    public static final String BREAK = "DbgBreak";
+    public static final String PAUSE = "DbgPause";
+    public static final String RESUME = "DbgResume";
+    public static final String HELD = "DbgHeld";
     /** Node-to-adapter wire literals. */
     public static final String REPLY = "DbgReply";
     public static final String TRAFFIC = "DbgTraffic";
+    /** v1: node-to-adapter stops. */
+    public static final String STOP = "DbgStop";
 
     /** The protocol name and version this adapter speaks. */
     public static final String PROTOCOL = "kgn-attach";
@@ -78,6 +85,23 @@ public final class DebugModel {
         }
     }
 
+    /**
+     * A held pump (v1 §4): a {@code stop} record pushed in {@code DbgStop}, or a {@code held}
+     * record in the {@code DbgHeld} reply. {@code reason} is {@code break}, {@code pause} or
+     * {@code step}.
+     */
+    public record Stop(long hold, long thread, String hub, String action, String reason, String src,
+                       String dst, String topic, List<Field> fields, String rawFields) {
+        static Optional<Stop> of(Record r) {
+            if (!r.kind().equals("stop") && !r.kind().equals("held")) return Optional.empty();
+            return Optional.of(new Stop(r.longField(0), r.longField(1), r.field(2), r.field(3), r.field(4),
+                    r.field(5), r.field(6), r.field(7), parseFields(r.field(8)), r.field(8)));
+        }
+    }
+
+    /** The {@code DbgHeld} reply. */
+    public record HeldState(boolean pausing, List<Stop> held) {}
+
     public record Dropped(long count) {
         static Optional<Dropped> of(Record r) {
             return r.kind().equals("dropped") ? Optional.of(new Dropped(r.longField(0))) : Optional.empty();
@@ -96,10 +120,11 @@ public final class DebugModel {
     /** The hub tree. */
     public record Tree(List<Node> nodes, List<Link> links) {}
 
-    /** {@code cap} words of a hello reply. */
+    /** {@code cap} words of a hello reply, in the node's order. */
     static Set<String> caps(List<Record> reply) {
-        return reply.stream().filter(r -> r.kind().equals("cap")).flatMap(r -> r.fields().stream())
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Set<String> out = new java.util.LinkedHashSet<>();
+        for (Record r : reply) if (r.kind().equals("cap")) out.addAll(r.fields());
+        return java.util.Collections.unmodifiableSet(out);
     }
 
     /**

@@ -6,14 +6,21 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * An in-memory node speaking debug-hub v0: canned replies to every request, split into parts
- * like a real node, and traffic pushed on demand. Records the requests it saw.
+ * An in-memory node speaking debug-hub v0 and v1: canned replies to every request, split into
+ * parts like a real node, and traffic and stops pushed on demand. Records the requests it saw.
+ * {@link #breaks} = false makes it a v0 node (no {@code cap break step}).
  */
 public class FakeDebugLink extends AbstractDebugLink {
     public final List<String> requests = new CopyOnWriteArrayList<>();
     public volatile boolean closed;
     /** Records per reply part; small so tests exercise reassembly. */
     public int partSize = 3;
+    /** Serve v1 (break, step). */
+    public volatile boolean breaks = true;
+    /** What the v1 requests left behind, for assertions. */
+    public final List<String> breakTopics = new CopyOnWriteArrayList<>();
+    public final List<Record> held = new CopyOnWriteArrayList<>();
+    public volatile boolean pausing;
 
     @Override
     protected void send(String request, String payload) {
@@ -34,7 +41,36 @@ public class FakeDebugLink extends AbstractDebugLink {
         return switch (request) {
             case DebugModel.HELLO -> List.of(
                     Records.record("hello", "kgn-attach", 2, 4242, "C:\\nodes\\LanNode.exe", "Lan"),
-                    Records.record("cap", "tree", "pumps", "watch", "decode"));
+                    breaks ? Records.record("cap", "tree", "pumps", "watch", "decode", "break", "step")
+                           : Records.record("cap", "tree", "pumps", "watch", "decode"));
+            case DebugModel.BREAK -> {
+                breakTopics.clear();
+                Records.parse(payload).stream().filter(r -> r.kind().equals("bp")).forEach(r -> breakTopics.add(r.field(0)));
+                yield List.of(Records.record("armed", breakTopics.size()));
+            }
+            case DebugModel.PAUSE -> {
+                pausing = true;
+                yield List.of(Records.record("pausing", 1));
+            }
+            case DebugModel.RESUME -> {
+                Record r = Records.parse(payload).getFirst();
+                int n;
+                if (r.kind().equals("continue") && r.field(0).equals("all")) {
+                    pausing = false;
+                    n = held.size();
+                    held.clear();
+                } else {
+                    n = held.removeIf(h -> h.field(1).equals(r.field(0))) ? 1 : 0;
+                    if (r.kind().equals("step") && n == 0) yield List.of(Records.record("error", "unknown", "not held"));
+                }
+                yield List.of(Records.record("resumed", n));
+            }
+            case DebugModel.HELD -> {
+                List<Record> out = new ArrayList<>();
+                out.add(Records.record("pausing", pausing ? 1 : 0));
+                held.forEach(h -> out.add(new Record("held", h.fields())));
+                yield out;
+            }
             case DebugModel.TREE -> List.of(
                     Records.record("node", 1, "Lan", "Lan", "LanNode", 0),
                     Records.record("node", 2, "Lan.P", "P", "LanSubHub", 1),
@@ -57,6 +93,17 @@ public class FakeDebugLink extends AbstractDebugLink {
     /** Pushes one traffic batch, as the node would while watching. */
     public void push(Record... records) {
         received(DebugModel.TRAFFIC, Records.formatUtf8(List.of(records)));
+    }
+
+    /** Pushes stops, as the node would when pumps stop; each is also held until resumed. */
+    public void pushStop(Record... stops) {
+        held.addAll(List.of(stops));
+        received(DebugModel.STOP, Records.formatUtf8(List.of(stops)));
+    }
+
+    /** A {@code stop} record. */
+    public static Record stop(long hold, long thread, String hub, String reason, String topic, String fields) {
+        return Records.record("stop", hold, thread, hub, "dispatch", reason, "Lan.Client", hub, topic, fields);
     }
 
     /** A {@code msg} record. */

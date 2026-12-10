@@ -18,8 +18,9 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * What a debugger front end shows for an observe-only session: pump threads, console commands
- * and traffic lines. Front ends (DAP) only convert these to their own types.
+ * What a debugger front end shows for a session's observing side: pump threads, console commands
+ * and traffic lines (breaks and steps are {@link BreakController}'s). Front ends (DAP) only
+ * convert these to their own types.
  */
 public final class DebugConsole {
     /** A pump shown as a debugger thread. */
@@ -36,10 +37,11 @@ public final class DebugConsole {
     }
 
     public static final String HELP = """
-            Commands (observe only, D1):
+            Commands:
               tree        hubs in the node and their links
               pumps       pump threads with queue depth, timers and dispatch counts
               queues      queue depth per hub
+              held        pumps the node holds at a message, and whether it is pausing
               watch on    tail routed traffic here, with decoded fields
               watch off   stop the tail
               help        this list""";
@@ -93,6 +95,8 @@ public final class DebugConsole {
             case "tree" -> tree(session.tree());
             case "pumps", "threads" -> pumps(session.pumps());
             case "queues" -> queues(session.pumps());
+            case "held" -> session.canBreak() ? held(session.held(), session)
+                    : "this node serves no breakpoints (observe only)";
             case "watch on", "watch", "watch 1" -> {
                 session.watch(true, listener);
                 yield "watching: traffic is shown below as it is routed";
@@ -103,6 +107,19 @@ public final class DebugConsole {
             }
             default -> "unknown command '" + expression.strip() + "'\n" + HELP;
         };
+    }
+
+    static String held(DebugModel.HeldState h, DebugSession s) {
+        StringBuilder b = new StringBuilder(h.pausing() ? "pausing: every pump stops at its next message\n" : "");
+        for (DebugModel.Stop x : h.held()) {
+            String topic = s.definitionOf(x.topic()).map(d -> d.macroName()).orElse(x.topic());
+            b.append("pump ").append(x.thread()).append(" at ").append(x.hub()).append(": ").append(topic)
+                    .append(' ').append(x.fields().stream().map(Field::toString).collect(Collectors.joining(", ", "{", "}")))
+                    .append("  (").append(x.reason()).append(", hold ").append(x.hold()).append(", from ")
+                    .append(x.src()).append(")\n");
+        }
+        if (h.held().isEmpty()) b.append("no pump is held");
+        return b.toString().stripTrailing();
     }
 
     static String tree(Tree t) {

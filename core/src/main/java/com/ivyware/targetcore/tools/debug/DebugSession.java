@@ -1,19 +1,24 @@
 package com.ivyware.targetcore.tools.debug;
 
 import com.ivyware.targetcore.tools.debug.DebugModel.Dropped;
+import com.ivyware.targetcore.tools.debug.DebugModel.HeldState;
 import com.ivyware.targetcore.tools.debug.DebugModel.Hello;
 import com.ivyware.targetcore.tools.debug.DebugModel.HubStat;
 import com.ivyware.targetcore.tools.debug.DebugModel.Link;
 import com.ivyware.targetcore.tools.debug.DebugModel.Node;
 import com.ivyware.targetcore.tools.debug.DebugModel.Pump;
 import com.ivyware.targetcore.tools.debug.DebugModel.Snapshot;
+import com.ivyware.targetcore.tools.debug.DebugModel.Stop;
 import com.ivyware.targetcore.tools.debug.DebugModel.Traffic;
 import com.ivyware.targetcore.tools.debug.DebugModel.Tree;
 import com.ivyware.targetcore.tools.debug.Records.Record;
 import com.ivyware.targetcore.tools.index.Index;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -23,7 +28,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
- * An observe-only session with one node's debug hub: attach, snapshots, traffic, detach.
+ * A session with one node's debug hub: attach, snapshots, traffic, detach (v0), and the v1
+ * break-and-step requests.
  * Traffic topics (wire literals) are mapped to the {@code P2Pmsg_} definitions of an optional
  * source index, so the editor can show the macro name and jump to it.
  */
@@ -45,7 +51,11 @@ public final class DebugSession implements AutoCloseable {
         void onDropped(long count);
     }
 
+    /** How many {@code route} records are kept for hop stacks (v1 §5). */
+    static final int ROUTE_HISTORY = 512;
+
     private final DebugLink link;
+    private final Deque<Traffic> routes = new ArrayDeque<>();
     private final Index index;
     private Hello hello;
     private Set<String> caps = Set.of();
@@ -111,9 +121,89 @@ public final class DebugSession implements AutoCloseable {
 
     private void deliver(List<Record> records, TrafficListener listener) {
         for (Record r : records) {
-            Traffic.of(r).ifPresent(t -> listener.onTraffic(new TrafficEvent(t, definitionOf(t.topic()))));
+            Traffic.of(r).ifPresent(t -> {
+                if (t.action().equals("route")) remember(t);
+                listener.onTraffic(new TrafficEvent(t, definitionOf(t.topic())));
+            });
             Dropped.of(r).ifPresent(d -> listener.onDropped(d.count()));
         }
+    }
+
+    private void remember(Traffic t) {
+        synchronized (routes) {
+            routes.addLast(t);
+            while (routes.size() > ROUTE_HISTORY) routes.removeFirst();
+        }
+    }
+
+    /** The {@code route} records seen while watching, oldest first (at most {@link #ROUTE_HISTORY}). */
+    public List<Traffic> recentRoutes() {
+        synchronized (routes) {
+            return List.copyOf(routes);
+        }
+    }
+
+    // ---- v1: break and step (docs/debug-hub-v1.md) -------------------------------------------
+
+    /** Whether the node serves holds ({@code cap break step}). */
+    public boolean canBreak() {
+        return caps.contains("break") && caps.contains("step");
+    }
+
+    /**
+     * Receives every stop the node pushes. Called on the link thread: the listener must not wait
+     * there for a request's reply.
+     */
+    public void setStopListener(Consumer<Stop> listener) {
+        link.setStopListener(listener == null ? null
+                : records -> records.stream().map(Stop::of).flatMap(Optional::stream).forEach(listener));
+    }
+
+    /** Replaces the node's breakpoint set with {@code topics} (wire literals). Returns how many are armed. */
+    public int setBreakTopics(Collection<String> topics) throws DebugException {
+        requireCap("break");
+        String payload = Records.format(topics.stream().distinct().map(t -> Records.record("bp", t)).toList());
+        return (int) single(call(DebugModel.BREAK, payload), "armed");
+    }
+
+    /** Every pump that may be held stops at its next dispatch. */
+    public void pause() throws DebugException {
+        requireCap("break");
+        single(call(DebugModel.PAUSE, ""), "pausing");
+    }
+
+    /** Clears pause and pending steps and resumes every held pump. Returns how many resumed. */
+    public int continueAll() throws DebugException {
+        return resume("continue", "all");
+    }
+
+    /** Resumes one pump (0 or 1 resumed: a pump that is not held is a no-op). */
+    public int continueThread(long thread) throws DebugException {
+        return resume("continue", Long.toString(thread));
+    }
+
+    /** Dispatches the pump's held message and stops it at its next one. */
+    public int step(long thread) throws DebugException {
+        requireCap("step");
+        return resume("step", Long.toString(thread));
+    }
+
+    private int resume(String mode, String thread) throws DebugException {
+        requireCap("break");
+        return (int) single(call(DebugModel.RESUME, Records.format(List.of(Records.record(mode, thread)))), "resumed");
+    }
+
+    /** The node's held pumps and whether pause is set. */
+    public HeldState held() throws DebugException {
+        requireCap("break");
+        List<Record> reply = call(DebugModel.HELD, "");
+        boolean pausing = reply.stream().anyMatch(r -> r.kind().equals("pausing") && r.field(0).equals("1"));
+        return new HeldState(pausing, reply.stream().map(Stop::of).flatMap(Optional::stream).toList());
+    }
+
+    private static long single(List<Record> reply, String kind) throws DebugException {
+        return reply.stream().filter(r -> r.kind().equals(kind)).findFirst()
+                .orElseThrow(() -> new DebugException("expected '" + kind + "' in reply " + reply)).longField(0);
     }
 
     /** The {@code P2Pmsg_} definition whose wire literal is {@code topic}, if the index has one. */

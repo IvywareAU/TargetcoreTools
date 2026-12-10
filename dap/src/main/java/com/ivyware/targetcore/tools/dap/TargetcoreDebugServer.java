@@ -1,11 +1,17 @@
 package com.ivyware.targetcore.tools.dap;
 
+import com.ivyware.targetcore.tools.debug.BreakController;
+import com.ivyware.targetcore.tools.debug.BreakController.StopEvent;
+import com.ivyware.targetcore.tools.debug.BreakController.Var;
 import com.ivyware.targetcore.tools.debug.DebugConsole;
 import com.ivyware.targetcore.tools.debug.DebugConsole.ThreadInfo;
 import com.ivyware.targetcore.tools.debug.DebugLink;
+import com.ivyware.targetcore.tools.debug.DebugModel.Stop;
 import com.ivyware.targetcore.tools.debug.DebugSession;
 import com.ivyware.targetcore.tools.debug.DebugSession.DebugException;
 import com.ivyware.targetcore.tools.debug.DebugSession.TrafficEvent;
+import com.ivyware.targetcore.tools.debug.HopStack.Frame;
+import com.ivyware.targetcore.tools.debug.MessageBreakpoint;
 import com.ivyware.targetcore.tools.debug.TargetcoreDebugLink;
 import com.ivyware.targetcore.tools.index.Index;
 import com.ivyware.targetcore.tools.index.Indexer;
@@ -15,11 +21,15 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.eclipse.lsp4j.debug.Breakpoint;
 import org.eclipse.lsp4j.debug.Capabilities;
 import org.eclipse.lsp4j.debug.ConfigurationDoneArguments;
 import org.eclipse.lsp4j.debug.ContinueArguments;
@@ -27,20 +37,35 @@ import org.eclipse.lsp4j.debug.ContinueResponse;
 import org.eclipse.lsp4j.debug.DisconnectArguments;
 import org.eclipse.lsp4j.debug.EvaluateArguments;
 import org.eclipse.lsp4j.debug.EvaluateResponse;
+import org.eclipse.lsp4j.debug.FunctionBreakpoint;
 import org.eclipse.lsp4j.debug.InitializeRequestArguments;
+import org.eclipse.lsp4j.debug.NextArguments;
 import org.eclipse.lsp4j.debug.OutputEventArguments;
 import org.eclipse.lsp4j.debug.OutputEventArgumentsCategory;
 import org.eclipse.lsp4j.debug.PauseArguments;
+import org.eclipse.lsp4j.debug.Scope;
+import org.eclipse.lsp4j.debug.ScopesArguments;
+import org.eclipse.lsp4j.debug.ScopesResponse;
+import org.eclipse.lsp4j.debug.SetFunctionBreakpointsArguments;
+import org.eclipse.lsp4j.debug.SetFunctionBreakpointsResponse;
 import org.eclipse.lsp4j.debug.SetBreakpointsArguments;
 import org.eclipse.lsp4j.debug.SetBreakpointsResponse;
 import org.eclipse.lsp4j.debug.Source;
+import org.eclipse.lsp4j.debug.StackFrame;
 import org.eclipse.lsp4j.debug.StackTraceArguments;
 import org.eclipse.lsp4j.debug.StackTraceResponse;
+import org.eclipse.lsp4j.debug.StepInArguments;
+import org.eclipse.lsp4j.debug.StepOutArguments;
+import org.eclipse.lsp4j.debug.StoppedEventArguments;
+import org.eclipse.lsp4j.debug.StoppedEventArgumentsReason;
 import org.eclipse.lsp4j.debug.TerminatedEventArguments;
 import org.eclipse.lsp4j.debug.Thread;
 import org.eclipse.lsp4j.debug.ThreadEventArguments;
 import org.eclipse.lsp4j.debug.ThreadEventArgumentsReason;
 import org.eclipse.lsp4j.debug.ThreadsResponse;
+import org.eclipse.lsp4j.debug.Variable;
+import org.eclipse.lsp4j.debug.VariablesArguments;
+import org.eclipse.lsp4j.debug.VariablesResponse;
 import org.eclipse.lsp4j.debug.services.IDebugProtocolClient;
 import org.eclipse.lsp4j.debug.services.IDebugProtocolServer;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
@@ -48,9 +73,11 @@ import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
 
 /**
- * The TargetCore message debugger, D1 (observe only): DAP plumbing over {@link DebugSession}
- * and {@link DebugConsole}. Pumps are threads, the debug console runs node commands, and the
- * traffic tail arrives as output events linked to each message's definition.
+ * The TargetCore message debugger: DAP plumbing over {@link DebugSession}, {@link DebugConsole}
+ * (D1: pumps are threads, the debug console runs node commands, the traffic tail arrives as
+ * output events linked to each message's definition) and {@link BreakController} (D2: function
+ * breakpoints on messages, pause, continue, step one message, the hop stack and the held
+ * message's fields as variables).
  */
 public final class TargetcoreDebugServer implements IDebugProtocolServer {
     /** Opens the link described by the attach arguments. */
@@ -95,7 +122,13 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
     private volatile DebugSession session;
     private volatile DebugConsole console;
     private volatile List<ThreadInfo> threads = List.of();
+    private volatile BreakController breaks;
+    private volatile Index index;
     private ScheduledExecutorService refresher;
+    /** Frame and variable handles, valid until the next resume (DAP's rule). */
+    private final Map<Integer, Long> frameThreads = new ConcurrentHashMap<>();
+    private final Map<Integer, List<Var>> varRefs = new ConcurrentHashMap<>();
+    private final AtomicInteger nextRef = new AtomicInteger(1);
 
     public TargetcoreDebugServer(LinkFactory links, PrintStream log) {
         this.links = links;
@@ -111,6 +144,9 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         Capabilities caps = new Capabilities();
         caps.setSupportsConfigurationDoneRequest(true);
         caps.setSupportTerminateDebuggee(false);
+        caps.setSupportsFunctionBreakpoints(true);
+        caps.setSupportsConditionalBreakpoints(true);
+        caps.setSupportsHitConditionalBreakpoints(true);
         return CompletableFuture.completedFuture(caps);
     }
 
@@ -124,10 +160,14 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 DebugLink link = links.open(a, this::console);
                 DebugSession s = new DebugSession(link, index);
                 var hello = s.attach();
+                this.index = index;
                 session = s;
                 console = new DebugConsole(s);
+                if (s.canBreak()) breaks = new BreakController(s, index, breakListener());
                 console("attached to " + hello.exe() + " (pid " + hello.pid() + ", root " + hello.root()
-                        + "), " + String.join(" ", s.caps()) + ". Type 'help' in the debug console.");
+                        + "), " + String.join(" ", s.caps()) + ". Type 'help' in the debug console."
+                        + (s.canBreak() ? " Message breakpoints: add a function breakpoint P2Pmsg_X or P2Pmsg_X@hub.address."
+                                        : " This node serves no breakpoints (observe only)."));
                 client.initialized();
             } catch (IOException | DebugException | RuntimeException e) {
                 throw new CompletionException(fail("attach failed: " + e.getMessage()));
@@ -214,10 +254,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 DebugConsole.Line line = DebugConsole.line(e);
                 OutputEventArguments o = output(line.text());
                 line.source().ifPresent(loc -> {
-                    Source src = new Source();
-                    src.setName(loc.file().getFileName().toString());
-                    src.setPath(loc.file().toString());
-                    o.setSource(src);
+                    o.setSource(source(loc.file()));
                     o.setLine(loc.line());
                 });
                 client.output(o);
@@ -235,49 +272,283 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         return CompletableFuture.runAsync(() -> {
             if (refresher != null) refresher.shutdownNow();
             DebugSession s = session;
+            BreakController b = breaks;
             session = null;
             console = null;
-            if (s != null) s.detach(); // the node keeps running: D1 never terminates it
+            breaks = null;
+            if (b != null) b.close();
+            // The node keeps running: the adapter never terminates it. DbgBye clears the breakpoints
+            // and resumes every held pump (debug-hub-v1 §2).
+            if (s != null) s.detach();
             client.terminated(new TerminatedEventArguments());
         });
     }
 
-    // ---- D2 and later --------------------------------------------------------------------
+    // ---- D2: break and step ----------------------------------------------------------------
 
-    @Override
-    public CompletableFuture<Void> pause(PauseArguments args) {
-        return notInD1("pause");
+    private BreakController.Listener breakListener() {
+        return new BreakController.Listener() {
+            @Override
+            public void stopped(StopEvent e) {
+                StoppedEventArguments a = new StoppedEventArguments();
+                a.setReason(switch (e.reason()) {
+                    case BREAKPOINT -> StoppedEventArgumentsReason.FUNCTION_BREAKPOINT;
+                    case STEP -> StoppedEventArgumentsReason.STEP;
+                    case PAUSE -> StoppedEventArgumentsReason.PAUSE;
+                });
+                a.setThreadId((int) e.thread());
+                a.setDescription(e.description());
+                a.setText(e.description());
+                if (!e.breakpoints().isEmpty()) a.setHitBreakpointIds(e.breakpoints().toArray(Integer[]::new));
+                a.setAllThreadsStopped(false);
+                client.stopped(a);
+                console("stopped: " + e.description());
+            }
+
+            @Override
+            public void problem(String text) {
+                console(text);
+            }
+        };
+    }
+
+    private BreakController requireBreaks() {
+        BreakController b = breaks;
+        if (b == null) {
+            throw new CompletionException(fail(session == null ? "not attached"
+                    : "this node serves no breakpoints: build it with P2P_DEBUG_HUB and leave P2P_DEBUG_HUB_HOLD unset"));
+        }
+        return b;
     }
 
     @Override
-    public CompletableFuture<ContinueResponse> continue_(ContinueArguments args) {
-        return notInD1("continue");
+    public CompletableFuture<SetFunctionBreakpointsResponse> setFunctionBreakpoints(SetFunctionBreakpointsArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            FunctionBreakpoint[] in = args.getBreakpoints() == null ? new FunctionBreakpoint[0] : args.getBreakpoints();
+            SetFunctionBreakpointsResponse r = new SetFunctionBreakpointsResponse();
+            BreakController b = breaks;
+            if (b == null) {
+                r.setBreakpoints(java.util.Arrays.stream(in).map(f -> unverified(session == null ? "not attached"
+                        : "this node serves no breakpoints (observe only)")).toArray(Breakpoint[]::new));
+                return r;
+            }
+            try {
+                List<MessageBreakpoint> bps = b.setBreakpoints(java.util.Arrays.stream(in)
+                        .map(f -> new BreakController.Request(f.getName(), f.getCondition(), f.getHitCondition()))
+                        .toList());
+                r.setBreakpoints(bps.stream().map(this::breakpoint).toArray(Breakpoint[]::new));
+                return r;
+            } catch (DebugException e) {
+                throw new CompletionException(fail("breakpoints: " + e.getMessage()));
+            }
+        });
     }
 
-    @Override
-    public CompletableFuture<StackTraceResponse> stackTrace(StackTraceArguments args) {
-        StackTraceResponse r = new StackTraceResponse();
-        r.setStackFrames(new org.eclipse.lsp4j.debug.StackFrame[0]);
-        r.setTotalFrames(0);
-        return CompletableFuture.completedFuture(r);
+    private Breakpoint breakpoint(MessageBreakpoint m) {
+        Breakpoint bp = new Breakpoint();
+        bp.setId(m.id());
+        bp.setVerified(m.verified());
+        if (!m.verified()) {
+            bp.setMessage(m.error().orElse("unverified"));
+            return bp;
+        }
+        bp.setMessage("breaks on wire topic \"" + m.topic() + "\"" + m.hub().map(h -> " at " + h).orElse(""));
+        m.definition().ifPresent(d -> {
+            bp.setSource(source(d.loc().file()));
+            bp.setLine(d.loc().line());
+        });
+        return bp;
+    }
+
+    private static Breakpoint unverified(String why) {
+        Breakpoint bp = new Breakpoint();
+        bp.setVerified(false);
+        bp.setMessage(why);
+        return bp;
     }
 
     @Override
     public CompletableFuture<SetBreakpointsResponse> setBreakpoints(SetBreakpointsArguments args) {
-        // Accepted and reported unverified: message breakpoints arrive in D2.
+        // Line breakpoints belong to the native debugger running beside this one.
         SetBreakpointsResponse r = new SetBreakpointsResponse();
         var bps = args.getBreakpoints() == null ? new org.eclipse.lsp4j.debug.SourceBreakpoint[0] : args.getBreakpoints();
-        r.setBreakpoints(java.util.Arrays.stream(bps).map(b -> {
-            var bp = new org.eclipse.lsp4j.debug.Breakpoint();
-            bp.setVerified(false);
-            bp.setMessage("message breakpoints are not supported in D1 (observe only)");
-            return bp;
-        }).toArray(org.eclipse.lsp4j.debug.Breakpoint[]::new));
+        r.setBreakpoints(java.util.Arrays.stream(bps)
+                .map(b -> unverified("the message debugger breaks on messages: add a function breakpoint "
+                        + "P2Pmsg_X or P2Pmsg_X@hub.address (line breakpoints are the native debugger's)"))
+                .toArray(Breakpoint[]::new));
         return CompletableFuture.completedFuture(r);
     }
 
-    private static <T> CompletableFuture<T> notInD1(String what) {
-        return CompletableFuture.failedFuture(fail(what + " is not supported in D1 (observe only)"));
+    @Override
+    public CompletableFuture<Void> pause(PauseArguments args) {
+        return CompletableFuture.runAsync(() -> {
+            BreakController b = requireBreaks();
+            try {
+                b.pause();
+            } catch (DebugException e) {
+                throw new CompletionException(fail("pause: " + e.getMessage()));
+            }
+            // DAP wants a stopped event for a pause. Pumps stop as their next message arrives (each
+            // then reports its own stop); until then the requested thread shows as waiting.
+            StoppedEventArguments a = new StoppedEventArguments();
+            a.setReason(StoppedEventArgumentsReason.PAUSE);
+            int thread = args.getThreadId() > 0 ? args.getThreadId()
+                    : threads.stream().findFirst().map(ThreadInfo::id).orElse(0);
+            a.setThreadId(thread);
+            a.setAllThreadsStopped(true);
+            a.setDescription("paused: each pump stops at its next message");
+            client.stopped(a);
+        });
+    }
+
+    @Override
+    public CompletableFuture<ContinueResponse> continue_(ContinueArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            BreakController b = requireBreaks();
+            resetHandles();
+            try {
+                b.continueAll();
+            } catch (DebugException e) {
+                throw new CompletionException(fail("continue: " + e.getMessage()));
+            }
+            ContinueResponse r = new ContinueResponse();
+            r.setAllThreadsContinued(true);
+            return r;
+        });
+    }
+
+    @Override
+    public CompletableFuture<Void> next(NextArguments args) {
+        return step(args.getThreadId());
+    }
+
+    @Override
+    public CompletableFuture<Void> stepIn(StepInArguments args) {
+        return step(args.getThreadId());
+    }
+
+    /** Step out: deliver the held message and let this pump run on. */
+    @Override
+    public CompletableFuture<Void> stepOut(StepOutArguments args) {
+        return CompletableFuture.runAsync(() -> {
+            BreakController b = requireBreaks();
+            resetHandles();
+            try {
+                b.continueThread(args.getThreadId());
+            } catch (DebugException e) {
+                throw new CompletionException(fail("step out: " + e.getMessage()));
+            }
+        });
+    }
+
+    private CompletableFuture<Void> step(int thread) {
+        return CompletableFuture.runAsync(() -> {
+            BreakController b = requireBreaks();
+            resetHandles();
+            try {
+                b.step(thread);
+            } catch (DebugException e) {
+                throw new CompletionException(fail("step: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void resetHandles() {
+        frameThreads.clear();
+        varRefs.clear();
+    }
+
+    @Override
+    public CompletableFuture<StackTraceResponse> stackTrace(StackTraceArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            StackTraceResponse r = new StackTraceResponse();
+            BreakController b = breaks;
+            if (b == null) {
+                r.setStackFrames(new StackFrame[0]);
+                r.setTotalFrames(0);
+                return r;
+            }
+            long thread = args.getThreadId();
+            String pumpName = threads.stream().filter(t -> t.id() == thread).map(ThreadInfo::name).findFirst()
+                    .orElse("pump " + thread);
+            List<Frame> frames = b.frames(thread, pumpName);
+            List<StackFrame> out = new ArrayList<>();
+            for (Frame f : frames) {
+                StackFrame sf = new StackFrame();
+                int id = nextRef.getAndIncrement();
+                frameThreads.put(id, thread);
+                sf.setId(id);
+                sf.setName(f.name());
+                f.source().ifPresent(loc -> {
+                    sf.setSource(source(loc.file()));
+                    sf.setLine(loc.line());
+                    sf.setColumn(Math.max(1, loc.column()));
+                });
+                if (f.source().isEmpty()) sf.setPresentationHint(org.eclipse.lsp4j.debug.StackFramePresentationHint.LABEL);
+                out.add(sf);
+            }
+            r.setStackFrames(out.toArray(StackFrame[]::new));
+            r.setTotalFrames(out.size());
+            return r;
+        });
+    }
+
+    @Override
+    public CompletableFuture<ScopesResponse> scopes(ScopesArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            ScopesResponse r = new ScopesResponse();
+            Long thread = frameThreads.get(args.getFrameId());
+            BreakController b = breaks;
+            Optional<Stop> s = thread == null || b == null ? Optional.empty() : b.held(thread);
+            if (s.isEmpty()) {
+                r.setScopes(new Scope[0]);
+                return r;
+            }
+            List<Var> fields = BreakController.fieldVars(s.get());
+            r.setScopes(new Scope[] {
+                    scope("Fields", fields, false),
+                    scope("Message", BreakController.messageVars(s.get(), index), false)});
+            return r;
+        });
+    }
+
+    private Scope scope(String name, List<Var> vars, boolean expensive) {
+        Scope sc = new Scope();
+        sc.setName(name);
+        sc.setVariablesReference(ref(vars));
+        sc.setNamedVariables(vars.size());
+        sc.setExpensive(expensive);
+        return sc;
+    }
+
+    private int ref(List<Var> vars) {
+        int id = nextRef.getAndIncrement();
+        varRefs.put(id, vars);
+        return id;
+    }
+
+    @Override
+    public CompletableFuture<VariablesResponse> variables(VariablesArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            VariablesResponse r = new VariablesResponse();
+            List<Var> vars = varRefs.getOrDefault(args.getVariablesReference(), List.of());
+            r.setVariables(vars.stream().map(v -> {
+                Variable out = new Variable();
+                out.setName(v.name());
+                out.setValue(v.value());
+                if (!v.type().isEmpty()) out.setType(v.type());
+                out.setVariablesReference(v.children().isEmpty() ? 0 : ref(v.children()));
+                return out;
+            }).toArray(Variable[]::new));
+            return r;
+        });
+    }
+
+    private static Source source(Path file) {
+        Source src = new Source();
+        src.setName(file.getFileName().toString());
+        src.setPath(file.toString());
+        return src;
     }
 
     private static ResponseErrorException fail(String message) {
