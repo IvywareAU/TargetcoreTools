@@ -2,17 +2,31 @@ package com.ivyware.targetcore.tools.dap;
 
 import java.io.PrintStream;
 import java.util.List;
-import org.eclipse.lsp4j.debug.Capabilities;
+import java.util.concurrent.ExecutionException;
+import org.eclipse.lsp4j.debug.launch.DSPLauncher;
+import org.eclipse.lsp4j.debug.services.IDebugProtocolClient;
+import org.eclipse.lsp4j.jsonrpc.Launcher;
 
-/** DAP front end. Phase 0: starts, reports, and exits cleanly. Wired to LSP4J-debug in Phase 2. */
+/** {@code targetcore-tools dap}: the debug adapter on stdin/stdout. Logs go to stderr. */
 public final class DapMain {
     private DapMain() {}
 
     public static int run(List<String> args, PrintStream err) {
-        // Touch LSP4J-debug so a missing dependency fails here, not in Phase 2.
-        var caps = new Capabilities();
-        err.println("targetcore-dap: not implemented yet (Phase 2); LSP4J-debug "
-                + caps.getClass().getPackage().getName() + " present. Exiting.");
-        return 0;
+        var protocolOut = System.out;
+        System.setOut(err); // stdout carries DAP: keep stray prints off it
+        var server = new TargetcoreDebugServer(TargetcoreDebugServer.TARGETCORE, err);
+        Launcher<IDebugProtocolClient> launcher = DSPLauncher.createServerLauncher(server, System.in, protocolOut);
+        server.connect(launcher.getRemoteProxy());
+        err.println("targetcore-dap: listening on stdio");
+        try {
+            launcher.startListening().get();
+            return 0;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 1;
+        } catch (ExecutionException e) {
+            err.println("targetcore-dap: " + e.getCause());
+            return 1;
+        }
     }
 }

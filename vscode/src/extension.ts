@@ -52,6 +52,25 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   await client.start();
 }
 
+// The message debugger (D1, observe only): `java -jar targetcore-tools.jar dap` per session.
+class DebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
+  createDebugAdapterDescriptor(): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+    const config = vscode.workspace.getConfiguration('targetcoreTools');
+    const jar = serverJar(this.context, config);
+    if (!fs.existsSync(jar)) {
+      throw new Error(`TargetCore Tools: server jar not found: ${jar}`);
+    }
+    return new vscode.DebugAdapterExecutable(javaExecutable(config), [
+      '--enable-native-access=ALL-UNNAMED',
+      '-jar',
+      jar,
+      'dap',
+    ]);
+  }
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(
     vscode.commands.registerCommand('targetcoreTools.restart', async () => {
@@ -59,6 +78,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       client = undefined;
       await start(context);
     }),
+    vscode.debug.registerDebugAdapterDescriptorFactory('targetcore', new DebugAdapterFactory(context)),
   );
   await start(context);
 }

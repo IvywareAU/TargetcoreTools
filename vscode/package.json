@@ -1,18 +1,31 @@
 {
   "name": "targetcore-tools",
   "displayName": "TargetCore Tools",
-  "description": "Message-level navigation for TargetCore and Msgcore: go to a message's definition, find its handlers and senders, see its payload on hover.",
-  "version": "0.1.0",
+  "description": "Message-level tooling for TargetCore and Msgcore: go to a message's definition, find its handlers and senders, see its payload on hover, and attach to a running node to watch its pumps, queues and decoded traffic.",
+  "version": "0.2.0",
   "publisher": "ivyware",
   "license": "Apache-2.0",
   "private": true,
-  "engines": { "vscode": "^1.140.0" },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:cpp", "onLanguage:c"],
+  "engines": {
+    "vscode": "^1.140.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "activationEvents": [
+    "onLanguage:cpp",
+    "onLanguage:c",
+    "onDebugResolve:targetcore",
+    "onDebugDynamicConfigurations:targetcore"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
-      { "command": "targetcoreTools.restart", "title": "TargetCore: Restart Language Server" }
+      {
+        "command": "targetcoreTools.restart",
+        "title": "TargetCore: Restart Language Server"
+      }
     ],
     "configuration": {
       "title": "TargetCore Tools",
@@ -29,12 +42,99 @@
         },
         "targetcoreTools.extraRoots": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["C:\\_Dev\\_ClaudeCode\\MSCS\\Targetcore"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "C:\\_Dev\\_ClaudeCode\\MSCS\\Targetcore"
+          ],
           "description": "Folders indexed in addition to the workspace folders, e.g. Targetcore so framework IDs such as P2Pmsg_BCast resolve."
         }
       }
-    }
+    },
+    "debuggers": [
+      {
+        "type": "targetcore",
+        "label": "TargetCore node (attach)",
+        "languages": [
+          "cpp",
+          "c"
+        ],
+        "configurationAttributes": {
+          "attach": {
+            "required": [
+              "port",
+              "address",
+              "nodePublicKey"
+            ],
+            "properties": {
+              "host": {
+                "type": "string",
+                "default": "127.0.0.1",
+                "description": "Host of the node's debug hub."
+              },
+              "port": {
+                "type": "number",
+                "description": "The node's P2P_DEBUG_HUB_PORT (1-32767)."
+              },
+              "address": {
+                "type": "string",
+                "description": "The debug hub's address, e.g. AlexTest.Debug (P2P_DEBUG_HUB_ADDR, default <exe>.Debug)."
+              },
+              "nodePublicKey": {
+                "type": "string",
+                "description": "The node's debug.key.pub (in its P2P_DEBUG_HUB_SEC folder). The adapter trusts this key only."
+              },
+              "sourceRoots": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [
+                  "${workspaceFolder}"
+                ],
+                "description": "Folders indexed to name traffic topics and link them to their definitions."
+              },
+              "targetcoreDllDir": {
+                "type": "string",
+                "default": "C:\\_Dev\\_ClaudeCode\\MSCS\\bin\\Debug64",
+                "description": "Folder with Targetcore.dll and Msgcore.dll from one build."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "targetcore",
+            "request": "attach",
+            "name": "Attach to TargetCore node",
+            "port": 7790,
+            "address": "AlexTest.Debug",
+            "nodePublicKey": "${workspaceFolder}\\debug-sec\\debug.key.pub",
+            "sourceRoots": [
+              "${workspaceFolder}"
+            ]
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "TargetCore: Attach to node",
+            "description": "Observe a running node's pumps, queues and traffic (D1)",
+            "body": {
+              "type": "targetcore",
+              "request": "attach",
+              "name": "Attach to TargetCore node",
+              "port": 7790,
+              "address": "${1:AlexTest.Debug}",
+              "nodePublicKey": "${2:C:\\\\path\\\\to\\\\debug.key.pub}",
+              "sourceRoots": [
+                "^\"\\${workspaceFolder}\""
+              ]
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",

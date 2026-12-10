@@ -37,7 +37,7 @@ Build one Java core and put two thin front ends on it. The index and the Msgcore
 
 - **Language:** Java with Eclipse LSP4J, which implements both LSP and DAP. TargetCore and Msgcore are reached through the existing Panama bindings, so the decoder reuses production code instead of re-implementing the wire format.
 - **Packaging:** one executable jar with two entry points, `lsp` and `dap`, wrapped in a single VS Code extension. Other editors launch the same jar.
-- **Debug channel:** debug-hub messages carried on TargetCore's own transports. The message set is versioned, so _NextStep can implement it later.
+- **Debug channel:** debug-hub messages on an authenticated TargetCore TCP link, so remote nodes can be debugged; the payloads use the C++23 attach agent's kgn-attach record grammar (version 2), so _NextStep already speaks most of it. Contract: [docs/debug-hub-v0.md](docs/debug-hub-v0.md). The Java adapter reaches the link through the Panama bindings of Targetcore.dll (MSCS_JavaBindings).
 
 ## LSP server: features by phase
 
@@ -93,7 +93,7 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | --- | --- | --- | --- | --- |
 | 0. Foundations | 2 | Tree-sitter index of P2PeerMsg_MAP tables and P2Pmsg_ vocabulary headers (debug-hub message set v0 moved to Phase 2) | The index finds all 158 map entries in DspChain, P2PeerWeb and P2PeerLan | Done (10 Dec 2026) |
 | 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Done (11 Dec 2026) |
-| 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Not started |
+| 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | In progress (11 Dec 2026): spec, adapter and VS Code debugger done; Targetcore debug hub pending (prompts/phase2-targetcore.md), then the gate |
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Not started |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Not started |
 
@@ -113,7 +113,7 @@ Navigation comes first because it pays off daily and validates the index the DAP
 | Risk | Effect | Mitigation |
 | --- | --- | --- |
 | Pausing pumps on RS-232 or DMX512 links | Peers time out or devices misbehave | Observe-only mode by default; pause allowed only on TCP and named-pipe nodes, or with an explicit flag |
-| Debug hub left on in production | An open control port into a live system | Off unless the build flag is set; bound to localhost; adapter must authenticate |
+| Debug hub left on in production | An open control port into a live system | Off unless the build flag is set and `P2P_DEBUG_HUB_PORT` is given; its own TargetCore identity and allow-list (the adapter authenticates like any peer); binds 127.0.0.1 unless `P2P_DEBUG_HUB_BIND` says otherwise |
 | Instrumentation overhead | Slower pumps even when nobody is attached | Compile-time flag, so release builds pay nothing |
 | The C++23 line has no MAP tables | Calculator-style hubs compare topic strings inside handle(), so a tree-sitter rule finds them only by pattern | Scope v1 to the macro-map line; for C++23, add topic constants or read the topic catalogue the design export already produces |
 | Running beside clangd | Duplicate hovers or diagnostics | Answer only on message symbols; return nothing elsewhere |

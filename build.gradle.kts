@@ -4,7 +4,11 @@ subprojects {
     group = "com.ivyware.targetcore.tools"
     version = "0.1.0"
 
-    repositories { mavenCentral() }
+    repositories {
+        mavenCentral()
+        // Only the Targetcore Java binding (MSCS_JavaBindings, `mvn install`) comes from ~/.m2.
+        mavenLocal { content { includeGroup("com.targetcore") } }
+    }
 
     plugins.withType<JavaPlugin> {
         extensions.configure<JavaPluginExtension> {

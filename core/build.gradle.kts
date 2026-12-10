@@ -1,11 +1,17 @@
-plugins { `java-library` }
+plugins {
+    `java-library`
+    `java-test-fixtures`
+}
 
 dependencies {
     api(libs.jtreesitter)
+    implementation(libs.targetcore.java)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)
 }
+
+// FakeDebugLink and canned node replies, shared with dap's tests.
 
 // tree-sitter.dll and tree-sitter-cpp.dll, built with Visual Studio 2026 from pinned sources.
 val nativesBuildDir = layout.buildDirectory.dir("natives-build")

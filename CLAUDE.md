@@ -76,8 +76,12 @@ no maps; hubs compare topic strings inside handle().
 
 - TargetCore sources: C:\_Dev\_ClaudeCode\MSCS\Targetcore (P2PeerHub.h, P2PeerMsg.h, P2PmsgMaps.h).
 - The C++23 attach agent, `targetcore::attach::agent`: it already serves a hub tree and a per-hop
-  route trace on `\\.\pipe\kgn-attach-<pid>` (see Calculator's src\shell\main_win.cpp). Check
-  whether the debug hub can reuse its protocol before designing a new one.
+  route trace on `\\.\pipe\kgn-attach-<pid>` (see Calculator's src\shell\main_win.cpp). Checked
+  11 Dec 2026: the debug hub reuses its record grammar (as kgn-attach version 2) but not its
+  carrier (a local pipe with no auth); see docs/debug-hub-v0.md.
+- The Java adapter attaches through MSCS_JavaBindings\Targetcore (Panama), installed to ~/.m2 with
+  `mvn -q install -DskipTests` in MSCS_JavaBindings\Targetcore\java. Targetcore_c.h takes TCP
+  ports as a signed `short`: ports above 32767 assert in Debug builds.
 
 ## Rules
 
