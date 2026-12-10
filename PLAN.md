@@ -92,7 +92,7 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | Phase | Weeks | Work | Gate | Status |
 | --- | --- | --- | --- | --- |
 | 0. Foundations | 2 | Tree-sitter index of P2PeerMsg_MAP tables and P2Pmsg_ vocabulary headers (debug-hub message set v0 moved to Phase 2) | The index finds all 158 map entries in DspChain, P2PeerWeb and P2PeerLan | Done (10 Dec 2026) |
-| 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Not started |
+| 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Automated gate passed (11 Dec 2026); awaiting daily use |
 | 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Not started |
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Not started |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Not started |
@@ -104,7 +104,8 @@ Navigation comes first because it pays off daily and validates the index the DAP
 **Open questions**
 
 - Settled: each project keeps its IDs as `#define P2Pmsg_X L"..."` in one vocabulary header (WebMsg.h, LanMsg.h, DspMsg.h), and all 158 map entries across DspChain, P2PeerWeb and P2PeerLan are literal and outside `#if` blocks. Tree-sitter is enough; libclang is dropped.
-- Do message IDs appear as constants in the Java Panama bindings, or only in C++? That decides whether the index covers Java.
+- Settled (11 Dec 2026): message IDs appear only in C++. The Java bindings (hand-written FFI in AST\java and PanamaJavaExamples) carry topic strings, never `P2Pmsg_` constants, so the index covers C++ only.
+- Settled (11 Dec 2026): references follow the wire literal, not only the macro name. Two macros with the same literal are one message on the wire (e.g. P2PeerLan's `P2Pmsg_WebSessionData_Lan` and P2PeerWeb's `P2Pmsg_WebSessionData`, both `L"WebSessionData"`), so each lists the other's sites, marked as the same wire.
 - Which editors matter? VS Code comes first; Visual Studio needs a custom VSIX and costs extra.
 
 **Risks**

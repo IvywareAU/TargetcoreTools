@@ -2,17 +2,35 @@ package com.ivyware.targetcore.tools.lsp;
 
 import java.io.PrintStream;
 import java.util.List;
-import org.eclipse.lsp4j.ServerCapabilities;
+import java.util.concurrent.ExecutionException;
+import org.eclipse.lsp4j.jsonrpc.Launcher;
+import org.eclipse.lsp4j.launch.LSPLauncher;
+import org.eclipse.lsp4j.services.LanguageClient;
 
-/** LSP front end. Phase 0: starts, reports, and exits cleanly. Wired to LSP4J in Phase 1. */
+/** {@code targetcore-tools lsp}: the language server on stdin/stdout. Logs go to stderr. */
 public final class LspMain {
     private LspMain() {}
 
     public static int run(List<String> args, PrintStream err) {
-        // Touch LSP4J so a missing dependency fails here, not in Phase 1.
-        var caps = new ServerCapabilities();
-        err.println("targetcore-lsp: not implemented yet (Phase 1); LSP4J "
-                + caps.getClass().getPackage().getName() + " present. Exiting.");
-        return 0;
+        // stdout carries JSON-RPC: keep stray prints off it.
+        var protocolOut = System.out;
+        System.setOut(err);
+        var server = new TargetcoreLanguageServer(err, code -> {
+            err.flush();
+            Runtime.getRuntime().halt(code);
+        });
+        Launcher<LanguageClient> launcher = LSPLauncher.createServerLauncher(server, System.in, protocolOut);
+        server.connect(launcher.getRemoteProxy());
+        err.println("targetcore-lsp: listening on stdio");
+        try {
+            launcher.startListening().get(); // returns when the client closes the stream
+            return 0;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 1;
+        } catch (ExecutionException e) {
+            err.println("targetcore-lsp: " + e.getCause());
+            return 1;
+        }
     }
 }

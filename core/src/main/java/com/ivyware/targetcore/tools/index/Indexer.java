@@ -61,10 +61,30 @@ public final class Indexer {
                     scans.add(scanner.scan(f, read(f)));
                 } catch (IOException | UncheckedIOException e) {
                     warnings.add(new Warning(new SourceLoc(f, 1, 1), "cannot read: " + e.getMessage()));
+                } catch (RuntimeException e) {
+                    warnings.add(new Warning(new SourceLoc(f, 1, 1), "cannot scan: " + e));
                 }
             }
         }
         return new Index(roots, scans, warnings);
+    }
+
+    /** True when {@code file} has a scanned extension. */
+    public static boolean isSource(Path file) {
+        String name = file.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+
+    /** True when {@code file} lies under {@code root} and no skipped folder sits between them. */
+    public boolean isIndexed(Path root, Path file) {
+        if (!file.startsWith(root) || !isSource(file)) return false;
+        if (includeAll) return true;
+        Path rel = root.relativize(file);
+        for (int i = 0; i < rel.getNameCount() - 1; i++) {
+            if (DEFAULT_EXCLUDES.contains(rel.getName(i).toString().toLowerCase(Locale.ROOT))) return false;
+        }
+        return true;
     }
 
     /** The files under {@code root} that the indexer scans, sorted. */
@@ -83,10 +103,7 @@ public final class Indexer {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    String name = file.getFileName().toString();
-                    int dot = name.lastIndexOf('.');
-                    if (attrs.isRegularFile() && dot > 0
-                            && EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
+                    if (attrs.isRegularFile() && isSource(file)) {
                         out.add(file);
                     }
                     return FileVisitResult.CONTINUE;
@@ -105,7 +122,7 @@ public final class Indexer {
     }
 
     /** Reads a source file: UTF-16 by BOM, else strict UTF-8, else windows-1252. BOM removed. */
-    static String read(Path file) throws IOException {
+    public static String read(Path file) throws IOException {
         byte[] b = Files.readAllBytes(file);
         if (b.length >= 2 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xFE) {
             return new String(b, 2, b.length - 2, StandardCharsets.UTF_16LE);

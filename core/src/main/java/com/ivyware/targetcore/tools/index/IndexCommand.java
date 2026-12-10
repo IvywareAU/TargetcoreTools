@@ -23,9 +23,12 @@ public final class IndexCommand {
     public static int run(List<String> args, PrintStream out, PrintStream err) {
         boolean all = false;
         List<Path> roots = new ArrayList<>();
-        for (String a : args) {
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
             if (a.equals("--all")) {
                 all = true;
+            } else if (a.equals("--extra") && i + 1 < args.size()) {
+                roots.add(Path.of(args.get(++i)));
             } else if (a.startsWith("-")) {
                 err.println("index: unknown option " + a);
                 return usage(err);
@@ -50,7 +53,7 @@ public final class IndexCommand {
     }
 
     private static int usage(PrintStream err) {
-        err.println("usage: index <folder>... [--all]   (--all also scans "
+        err.println("usage: index <folder>... [--extra <folder>]... [--all]   (--all also scans "
                 + String.join(", ", new java.util.TreeSet<>(Indexer.DEFAULT_EXCLUDES)) + ")");
         return 2;
     }

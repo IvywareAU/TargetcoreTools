@@ -23,8 +23,100 @@ public final class Model {
         }
     }
 
-    /** {@code #define P2Pmsg_X L"Wire"}. {@code wireLiteral} is null when the value is not one string literal. */
-    public record MessageIdDef(String macroName, String wireLiteral, String rawValue, SourceLoc loc) {}
+    /** How a message ID is defined. */
+    public enum DefKind {
+        /** {@code #define P2Pmsg_X L"Wire"} (project vocabulary headers). */
+        DEFINE,
+        /** {@code [static] [const] P2PmsgID P2Pmsg_X = L"Wire";} (Targetcore's own IDs). */
+        VARIABLE
+    }
+
+    /**
+     * A message ID definition. {@code wireLiteral} is null when the value is not one string
+     * literal. {@code docComment} is the comment block directly above plus any trailing comment
+     * on the same line, or "" when there is none.
+     */
+    public record MessageIdDef(String macroName, String wireLiteral, String rawValue, SourceLoc loc,
+                               DefKind kind, String docComment) {}
+
+    /** How a message ID is used at a site that is not its definition. */
+    public enum UseKind {
+        /** A map entry names it: the enclosing hub handles the message. */
+        HANDLER,
+        /** An argument of a call, {@code new} expression or braced argument: the message is built or posted. */
+        SEND,
+        /** An operand of {@code ==}/{@code !=} or of a name-matching call: a receive-side test. */
+        COMPARE,
+        /** Anything else: a ternary, an assignment, a variable initializer. */
+        USE
+    }
+
+    /** A source span as char offsets into the file text. */
+    public record Span(int start, int end) {
+        public boolean contains(int offset) {
+            return offset >= start && offset < end;
+        }
+    }
+
+    /**
+     * A non-definition occurrence of a {@code P2Pmsg_} identifier.
+     *
+     * @param offset    char offset of the identifier in its file
+     * @param function  the enclosing function ({@code Cls::Fn}), or null at file scope
+     * @param recordArg for SEND sites, the argument after the ID (the payload), or null
+     */
+    public record IdUse(String name, UseKind kind, SourceLoc loc, int offset, String function,
+                        Arg recordArg) {}
+
+    /** A call argument: its text, span, and whether it is a plain identifier. */
+    public record Arg(String text, Span span, boolean identifier) {}
+
+    /** A function definition with a body. {@code className} is null for free functions. */
+    public record FunctionDef(String className, String name, SourceLoc loc, Span body) {
+        public String qualifiedName() {
+            return className == null ? name : className + "::" + name;
+        }
+    }
+
+    /** A struct/class member: its declared type, name and trailing comment ("" if none). */
+    public record StructField(String type, String name, String comment) {}
+
+    /** A struct or class definition with its data members. */
+    public record StructDef(String name, SourceLoc loc, List<StructField> fields, String docComment,
+                            boolean packed, String text) {}
+
+    /**
+     * A record field-name constant, e.g. {@code #define LANF_VER "ver" // u64 kLanProtoVer}.
+     *
+     * @param comment      the trailing comment ("" if none)
+     * @param groupComment the comment block heading the run of field defines it sits in ("" if none)
+     */
+    public record FieldConstDef(String name, String wireName, String comment, String groupComment,
+                                SourceLoc loc) {
+        /** The leading type word of the comment (u64, i64, str, bytes), or "". */
+        public String typeNote() {
+            String c = comment.strip();
+            int sp = c.indexOf(' ');
+            String first = sp < 0 ? c : c.substring(0, sp);
+            return switch (first) {
+                case "u64", "i64", "str", "bytes" -> first;
+                default -> "";
+            };
+        }
+    }
+
+    /** Whether a record call writes a field (sender) or reads one (handler). */
+    public enum AccessRole { WRITE, READ }
+
+    /**
+     * A call {@code x.Method(FIELD_CONST, ...)} on a payload record.
+     *
+     * @param receiverRoot the record variable the call chain starts from ({@code h} in
+     *                     {@code h.U64(..).Str(..)}), or null for a temporary
+     * @param offset       char offset of the call
+     */
+    public record RecordAccess(String field, String method, AccessRole role, String receiverRoot,
+                               SourceLoc loc, int offset, String function) {}
 
     /**
      * One map entry.
@@ -62,5 +154,7 @@ public final class Model {
     /** What one file contributed to the index. */
     public record FileScan(Path file, boolean hasSyntaxErrors, List<MessageIdDef> idDefs,
                            List<MapDef> maps, List<MapDecl> decls, List<ClassDecl> classes,
-                           List<Warning> warnings) {}
+                           List<Warning> warnings, List<IdUse> uses, List<FunctionDef> functions,
+                           List<StructDef> structs, List<FieldConstDef> fieldConsts,
+                           List<RecordAccess> accesses) {}
 }

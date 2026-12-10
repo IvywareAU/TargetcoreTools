@@ -45,6 +45,9 @@ Facts about how the maps are written (checked on 10 Dec 2026):
   defined elsewhere: `P2Pmsg_WebSessionData_Lan` is used in P2PeerLan\LanWebHub.cpp and is not
   in LanMsg.h. Index #defines from every header, not only the vocabulary files.
 - No map entry in the corpus sits inside an `#if` block and no ID is computed.
+- Targetcore's own IDs are not #defines: they are `[static] [const] P2PmsgID P2Pmsg_X = L"Wire";`
+  variables (P2PeerMsg.h, P2PeerCon.h). The indexer reads both forms. P2PeerTarget.cpp's root
+  tables are hand-written (no BEGIN/END), so their entries are reported as outside any map.
 - Payloads come in two styles: packed structs (DspChain, e.g. DspCreditMsg) and named LanRec
   fields whose names are `#define LANF_X "name"` constants (P2PeerLan).
 

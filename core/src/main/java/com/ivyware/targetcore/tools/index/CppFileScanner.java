@@ -2,13 +2,24 @@ package com.ivyware.targetcore.tools.index;
 
 import com.ivyware.targetcore.tools.index.MapMacros.Role;
 import com.ivyware.targetcore.tools.index.MapMacros.Spec;
+import com.ivyware.targetcore.tools.index.Model.AccessRole;
+import com.ivyware.targetcore.tools.index.Model.Arg;
 import com.ivyware.targetcore.tools.index.Model.ClassDecl;
+import com.ivyware.targetcore.tools.index.Model.DefKind;
+import com.ivyware.targetcore.tools.index.Model.FieldConstDef;
 import com.ivyware.targetcore.tools.index.Model.FileScan;
+import com.ivyware.targetcore.tools.index.Model.FunctionDef;
+import com.ivyware.targetcore.tools.index.Model.IdUse;
 import com.ivyware.targetcore.tools.index.Model.MapDecl;
 import com.ivyware.targetcore.tools.index.Model.MapDef;
 import com.ivyware.targetcore.tools.index.Model.MapEntry;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
+import com.ivyware.targetcore.tools.index.Model.RecordAccess;
 import com.ivyware.targetcore.tools.index.Model.SourceLoc;
+import com.ivyware.targetcore.tools.index.Model.Span;
+import com.ivyware.targetcore.tools.index.Model.StructDef;
+import com.ivyware.targetcore.tools.index.Model.StructField;
+import com.ivyware.targetcore.tools.index.Model.UseKind;
 import com.ivyware.targetcore.tools.index.Model.Warning;
 import com.ivyware.targetcore.tools.treesitter.CppLanguage;
 import io.github.treesitter.jtreesitter.InputEncoding;
@@ -17,28 +28,46 @@ import io.github.treesitter.jtreesitter.Parser;
 import io.github.treesitter.jtreesitter.Tree;
 import io.github.treesitter.jtreesitter.TreeCursor;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Scans one C++ source with tree-sitter and extracts {@code P2Pmsg_} definitions, map blocks,
- * DECLARE sites and class declarations.
+ * Scans one C++ source with tree-sitter and extracts everything the message index needs:
+ * {@code P2Pmsg_} definitions and uses, map blocks, DECLARE sites, class declarations,
+ * function bodies, structs, record field constants and record field accesses.
  *
  * <p>Map macros sit at file scope without semicolons, so tree-sitter recovers them as ERROR,
  * declaration or call nodes depending on context. The scanner does not rely on that shape: it
  * takes the leaf tokens whose text is a registered macro name. Comments, string literals and
- * {@code #define} bodies are not descended into, so a macro named in a comment or a string is
- * never counted. The argument list is then read from the balanced parentheses that follow the
- * token.
+ * {@code #define} bodies are not descended into, so a name in a comment or a string is never
+ * counted. The argument list is then read from the balanced parentheses that follow the token.
  *
  * <p>Not thread-safe: use one scanner per thread.
  */
 public final class CppFileScanner implements AutoCloseable {
+    /** Prefix of message ID names. */
+    public static final String ID_PREFIX = "P2Pmsg_";
+    /** Prefixes of record field-name constants ({@code #define LANF_X "name"}). */
+    public static final Set<String> FIELD_PREFIXES = Set.of("LANF_");
+    /** Record methods that write a field (sender side). */
+    public static final Set<String> RECORD_WRITERS = Set.of("U64", "I64", "Str", "Bytes");
+    /** Record methods that read a field (handler side). */
+    public static final Set<String> RECORD_READERS = Set.of(
+            "U64Or", "I64Or", "StrOr", "BytesOr", "GetU64", "GetI64", "GetStr", "GetBytes", "Has", "GetAll", "Find");
+    /** Calls whose ID argument is a receive-side name test, not a send. */
+    public static final Set<String> MATCH_CALLS = Set.of("Map_MatchName", "MatchName", "Wildcard", "IsMsg");
+
     private static final Pattern STRING_LITERAL = Pattern.compile(
             "^(?:L|u8|u|U)?\"((?:[^\"\\\\]|\\\\.)*)\"\\s*(?://.*|/\\*.*?\\*/\\s*)?$", Pattern.DOTALL);
+    private static final Pattern NARROW_LITERAL = Pattern.compile(
+            "^\"((?:[^\"\\\\]|\\\\.)*)\"\\s*(?://.*|/\\*.*?\\*/\\s*)?$", Pattern.DOTALL);
+    private static final Pattern PRAGMA_PACK = Pattern.compile("#\\s*pragma\\s+pack\\s*\\(([^)]*)\\)");
 
     private final Parser parser;
 
@@ -52,38 +81,70 @@ public final class CppFileScanner implements AutoCloseable {
     }
 
     /** A registered macro name found in the tree. {@code end} is the char offset after the name. */
-    private record Occurrence(Spec spec, int end, SourceLoc loc, String enclosingClass) {}
+    private record Occurrence(Spec spec, int start, int end, SourceLoc loc, String enclosingClass) {}
+
+    /** Walk context: the enclosing function and class of the nodes below. */
+    private record Ctx(String function, String cls) {}
 
     public FileScan scan(Path file, String text) {
-        // UTF-16LE: tree-sitter byte offsets divided by two are Java char offsets.
+        // UTF-16LE: tree-sitter byte offsets divided by two are Java char offsets, and point
+        // columns divided by two are UTF-16 columns, the unit LSP positions use.
         try (Tree tree = parser.parse(text, InputEncoding.UTF_16LE)
                 .orElseThrow(() -> new IllegalStateException("tree-sitter returned no tree for " + file))) {
             Node root = tree.getRootNode();
-            var state = new FileState(file, text);
-            walk(root, state);
-            state.buildMaps();
-            return new FileScan(file, root.hasError(), List.copyOf(state.defs), List.copyOf(state.maps),
-                    List.copyOf(state.decls), List.copyOf(state.classes), List.copyOf(state.warnings));
+            var st = new FileState(file, text);
+            walk(root, st);
+            List<Span> entrySpans = st.buildMaps();
+            List<IdUse> uses = new ArrayList<>(st.uses.size());
+            for (IdUse u : st.uses) {
+                boolean inEntry = entrySpans.stream().anyMatch(s -> s.contains(u.offset()));
+                uses.add(inEntry ? new IdUse(u.name(), UseKind.HANDLER, u.loc(), u.offset(), u.function(), null) : u);
+            }
+            return new FileScan(file, root.hasError(), List.copyOf(st.defs), List.copyOf(st.maps),
+                    List.copyOf(st.decls), List.copyOf(st.classes), List.copyOf(st.warnings),
+                    List.copyOf(uses), List.copyOf(st.functions), List.copyOf(st.structs),
+                    List.copyOf(st.fieldConsts),
+                    st.accesses.stream().sorted(java.util.Comparator.comparingInt(RecordAccess::offset)).toList());
         }
     }
 
     private static final class FileState {
         final Path file;
         final String text;
+        final int[] lineStarts;
         final List<Occurrence> occurrences = new ArrayList<>();
         final List<MessageIdDef> defs = new ArrayList<>();
         final List<MapDef> maps = new ArrayList<>();
         final List<MapDecl> decls = new ArrayList<>();
         final List<ClassDecl> classes = new ArrayList<>();
         final List<Warning> warnings = new ArrayList<>();
+        final List<IdUse> uses = new ArrayList<>();
+        final List<FunctionDef> functions = new ArrayList<>();
+        final List<StructDef> structs = new ArrayList<>();
+        final List<FieldConstDef> fieldConsts = new ArrayList<>();
+        final List<RecordAccess> accesses = new ArrayList<>();
 
         FileState(Path file, String text) {
             this.file = file;
             this.text = text;
+            List<Integer> starts = new ArrayList<>();
+            starts.add(0);
+            for (int i = 0; i < text.length(); i++) {
+                if (text.charAt(i) == '\n') starts.add(i + 1);
+            }
+            this.lineStarts = starts.stream().mapToInt(Integer::intValue).toArray();
         }
 
         String text(Node n) {
             return text.substring(n.getStartByte() / 2, n.getEndByte() / 2);
+        }
+
+        int start(Node n) {
+            return n.getStartByte() / 2;
+        }
+
+        Span span(Node n) {
+            return new Span(n.getStartByte() / 2, n.getEndByte() / 2);
         }
 
         SourceLoc loc(Node n) {
@@ -91,19 +152,82 @@ public final class CppFileScanner implements AutoCloseable {
             return new SourceLoc(file, p.row() + 1, p.column() / 2 + 1);
         }
 
-        SourceLoc locAt(int offset) {
-            int line = 1;
-            int lineStart = 0;
-            for (int i = 0; i < offset && i < text.length(); i++) {
-                if (text.charAt(i) == '\n') {
-                    line++;
-                    lineStart = i + 1;
-                }
-            }
-            return new SourceLoc(file, line, offset - lineStart + 1);
+        /** The text of 0-based line {@code i}, without the line break. */
+        String line(int i) {
+            int s = lineStarts[i];
+            int e = i + 1 < lineStarts.length ? lineStarts[i + 1] : text.length();
+            String l = text.substring(s, e);
+            return l.replaceAll("[\\r\\n]+$", "");
         }
 
-        void buildMaps() {
+        int lineCount() {
+            return lineStarts.length;
+        }
+
+        /**
+         * The comment block directly above 0-based line {@code row}: contiguous {@code //} lines
+         * or one {@code /* ... * /} block, with comment markers removed. "" when there is none.
+         */
+        String commentAbove(int row) {
+            List<String> lines = new ArrayList<>();
+            int i = row - 1;
+            if (i >= 0 && line(i).strip().endsWith("*/")) {
+                for (; i >= 0; i--) {
+                    String l = line(i).strip();
+                    lines.addFirst(l);
+                    if (l.startsWith("/*")) break;
+                }
+                return stripComment(String.join("\n", lines));
+            }
+            for (; i >= 0; i--) {
+                String l = line(i).strip();
+                if (!l.startsWith("//")) break;
+                lines.addFirst(l);
+            }
+            return stripComment(String.join("\n", lines));
+        }
+
+        /** The {@code //} comment at the end of 0-based line {@code row}, after code. "" when none. */
+        String trailingComment(int row) {
+            String l = line(row);
+            boolean inStr = false;
+            for (int i = 0; i + 1 < l.length(); i++) {
+                char c = l.charAt(i);
+                if (c == '"' && (i == 0 || l.charAt(i - 1) != '\\')) inStr = !inStr;
+                if (!inStr && c == '/' && l.charAt(i + 1) == '/') {
+                    return l.substring(0, i).isBlank() ? "" : l.substring(i + 2).strip();
+                }
+            }
+            return "";
+        }
+
+        /** Doc comment for a definition on 0-based line {@code row}: the block above plus the trailing comment. */
+        String docComment(int row) {
+            String above = commentAbove(row);
+            String trailing = trailingComment(row);
+            if (above.isEmpty()) return trailing;
+            if (trailing.isEmpty()) return above;
+            return above + "\n" + trailing;
+        }
+
+        /** The comment heading the run of field-constant defines that contains 0-based line {@code row}. */
+        String groupComment(int row) {
+            int i = row - 1;
+            while (i >= 0 && isFieldDefine(line(i))) i--;
+            if (i < 0 || !line(i).strip().startsWith("//")) return "";
+            return commentAbove(i + 1);
+        }
+
+        boolean isPacked(int offset) {
+            Matcher m = PRAGMA_PACK.matcher(text);
+            m.region(0, offset);
+            String last = null;
+            while (m.find()) last = m.group(1).strip();
+            return last != null && !last.isEmpty() && !last.startsWith("pop") && !last.equals("show");
+        }
+
+        List<Span> buildMaps() {
+            List<Span> entrySpans = new ArrayList<>();
             MapBuilder open = null;
             int consumedTo = 0;
             for (Occurrence o : occurrences) {
@@ -146,6 +270,7 @@ public final class CppFileScanner implements AutoCloseable {
                         }
                     }
                     case ENTRY -> {
+                        entrySpans.add(new Span(o.start, args.end));
                         if (open == null) {
                             warnings.add(new Warning(o.loc, spec.name() + " outside any map; ignored"));
                             continue;
@@ -168,7 +293,37 @@ public final class CppFileScanner implements AutoCloseable {
                         + open.className + ") has no END before end of file"));
                 maps.add(open.build(null));
             }
+            return entrySpans;
         }
+    }
+
+    private static boolean isFieldDefine(String line) {
+        String l = line.strip();
+        if (!l.startsWith("#")) return false;
+        l = l.substring(1).strip();
+        if (!l.startsWith("define")) return false;
+        l = l.substring(6).strip();
+        for (String p : FIELD_PREFIXES) {
+            if (l.startsWith(p)) return true;
+        }
+        return false;
+    }
+
+    /** Removes comment markers from a comment block and trims each line. */
+    static String stripComment(String c) {
+        if (c.isEmpty()) return c;
+        List<String> out = new ArrayList<>();
+        for (String l : c.split("\n")) {
+            String s = l.strip();
+            if (s.startsWith("//")) s = s.substring(2);
+            else {
+                if (s.startsWith("/*")) s = s.substring(2);
+                if (s.endsWith("*/")) s = s.substring(0, s.length() - 2);
+                if (s.startsWith("*")) s = s.substring(1);
+            }
+            out.add(s.strip());
+        }
+        return String.join("\n", out).strip();
     }
 
     private static final class MapBuilder {
@@ -201,9 +356,13 @@ public final class CppFileScanner implements AutoCloseable {
     }
 
     private void walk(Node root, FileState st) {
+        Deque<Ctx> ctx = new ArrayDeque<>();
+        ctx.push(new Ctx(null, null));
         try (TreeCursor c = root.walk()) {
             while (true) {
                 Node n = c.getCurrentNode();
+                Ctx here = ctx.peek();
+                Ctx mine = here;
                 boolean descend = true;
                 switch (n.getType()) {
                     case "preproc_def" -> {
@@ -212,36 +371,109 @@ public final class CppFileScanner implements AutoCloseable {
                     }
                     case "preproc_function_def", "comment", "string_literal", "raw_string_literal",
                          "char_literal", "concatenated_string", "system_lib_string" -> descend = false;
-                    case "class_specifier", "struct_specifier" -> onClass(n, st);
+                    case "class_specifier", "struct_specifier" -> {
+                        String name = onClass(n, st);
+                        if (name != null) mine = new Ctx(here.function, name);
+                    }
+                    case "function_definition" -> {
+                        FunctionDef fd = onFunction(n, st, here.cls);
+                        if (fd != null) mine = new Ctx(fd.qualifiedName(), here.cls);
+                    }
+                    case "declaration" -> onDeclaration(n, st);
+                    case "call_expression" -> onCall(n, st, here.function);
                     default -> {
                         if (n.getChildCount() == 0) {
-                            onLeaf(n, st);
+                            onLeaf(n, st, here.function);
                         }
                     }
                 }
                 if (descend && c.gotoFirstChild()) {
+                    ctx.push(mine);
                     continue;
                 }
                 while (!c.gotoNextSibling()) {
                     if (!c.gotoParent()) {
                         return;
                     }
+                    ctx.pop();
                 }
             }
         }
     }
 
-    private static void onLeaf(Node n, FileState st) {
+    private static void onLeaf(Node n, FileState st, String function) {
         int len = (n.getEndByte() - n.getStartByte()) / 2;
         if (len < 6) {
             return;
         }
-        Optional<Spec> spec = MapMacros.lookup(st.text(n));
+        String text = st.text(n);
+        if (text.startsWith(ID_PREFIX) && n.getType().equals("identifier")) {
+            onIdUse(n, text, st, function);
+            return;
+        }
+        Optional<Spec> spec = MapMacros.lookup(text);
         if (spec.isEmpty()) {
             return;
         }
         String enclosing = spec.get().role() == Role.DECLARE ? enclosingClass(n, st) : null;
-        st.occurrences.add(new Occurrence(spec.get(), n.getEndByte() / 2, st.loc(n), enclosing));
+        st.occurrences.add(new Occurrence(spec.get(), st.start(n), n.getEndByte() / 2, st.loc(n), enclosing));
+    }
+
+    /** Classifies a {@code P2Pmsg_} identifier by its syntactic parent. Map entries are reclassified later. */
+    private static void onIdUse(Node n, String name, FileState st, String function) {
+        Optional<Node> parentOpt = n.getParent();
+        UseKind kind = UseKind.USE;
+        Arg recordArg = null;
+        if (parentOpt.isPresent()) {
+            Node parent = parentOpt.get();
+            switch (parent.getType()) {
+                case "init_declarator" -> {
+                    // `P2PmsgID P2Pmsg_X = L"..."` names the definition itself, recorded by onDeclaration.
+                    Optional<Node> decl = parent.getChildByFieldName("declarator");
+                    if (decl.isPresent() && decl.get().getStartByte() == n.getStartByte()) {
+                        return;
+                    }
+                }
+                case "argument_list" -> {
+                    String callee = parent.getParent().map(g -> calleeName(g, st)).orElse("");
+                    kind = MATCH_CALLS.contains(callee) ? UseKind.COMPARE : UseKind.SEND;
+                    recordArg = nextArg(n, st);
+                }
+                case "initializer_list" -> {
+                    if (parent.getParent().map(g -> g.getType().equals("argument_list")).orElse(false)) {
+                        kind = UseKind.SEND;
+                        recordArg = nextArg(n, st);
+                    }
+                }
+                case "binary_expression" -> {
+                    String op = parent.getChildByFieldName("operator").map(st::text).orElse("");
+                    if (op.equals("==") || op.equals("!=")) kind = UseKind.COMPARE;
+                }
+                default -> { }
+            }
+        }
+        st.uses.add(new IdUse(name, kind, st.loc(n), st.start(n), function, recordArg));
+    }
+
+    /** The bare name of the function a call or new expression invokes ("" when unknown). */
+    private static String calleeName(Node call, FileState st) {
+        if (!call.getType().equals("call_expression")) return "";
+        Optional<Node> f = call.getChildByFieldName("function");
+        if (f.isEmpty()) return "";
+        Node fn = f.get();
+        return switch (fn.getType()) {
+            case "field_expression" -> fn.getChildByFieldName("field").map(st::text).orElse("");
+            case "qualified_identifier" -> fn.getChildByFieldName("name").map(st::text).orElse("");
+            default -> st.text(fn).strip();
+        };
+    }
+
+    private static Arg nextArg(Node n, FileState st) {
+        Optional<Node> next = n.getNextNamedSibling();
+        while (next.isPresent() && next.get().getType().equals("comment")) {
+            next = next.get().getNextNamedSibling();
+        }
+        return next.map(x -> new Arg(st.text(x), st.span(x), x.getType().equals("identifier"))).orElse(null);
     }
 
     private static String enclosingClass(Node n, FileState st) {
@@ -260,25 +492,65 @@ public final class CppFileScanner implements AutoCloseable {
             return;
         }
         String macro = st.text(name.get());
-        if (!macro.startsWith("P2Pmsg_")) {
+        int row = name.get().getStartPoint().row();
+        String raw = n.getChildByFieldName("value").map(st::text).map(String::strip).orElse("");
+        if (macro.startsWith(ID_PREFIX)) {
+            Matcher m = STRING_LITERAL.matcher(raw);
+            String literal = m.matches() ? m.group(1) : null;
+            st.defs.add(new MessageIdDef(macro, literal, raw, st.loc(name.get()), DefKind.DEFINE, st.docComment(row)));
+            if (literal == null) {
+                st.warnings.add(new Warning(st.loc(name.get()),
+                        macro + " is not defined as a single string literal: " + raw));
+            }
             return;
         }
-        String raw = n.getChildByFieldName("value").map(st::text).map(String::strip).orElse("");
-        Matcher m = STRING_LITERAL.matcher(raw);
-        String literal = m.matches() ? m.group(1) : null;
-        st.defs.add(new MessageIdDef(macro, literal, raw, st.loc(name.get())));
-        if (literal == null) {
-            st.warnings.add(new Warning(st.loc(name.get()),
-                    macro + " is not defined as a single string literal: " + raw));
+        for (String prefix : FIELD_PREFIXES) {
+            if (macro.startsWith(prefix)) {
+                Matcher m = NARROW_LITERAL.matcher(raw);
+                if (m.matches()) {
+                    st.fieldConsts.add(new FieldConstDef(macro, m.group(1), st.trailingComment(row),
+                            st.groupComment(row), st.loc(name.get())));
+                }
+                return;
+            }
         }
     }
 
-    private static void onClass(Node n, FileState st) {
+    /** {@code [static] [const] P2PmsgID P2Pmsg_X = L"Wire";} defines a framework message ID. */
+    private static void onDeclaration(Node n, FileState st) {
+        Optional<Node> type = n.getChildByFieldName("type");
+        if (type.isEmpty() || !st.text(type.get()).equals("P2PmsgID")) {
+            return;
+        }
+        for (Node d : n.getChildrenByFieldName("declarator")) {
+            if (!d.getType().equals("init_declarator")) continue;
+            Optional<Node> id = d.getChildByFieldName("declarator");
+            Optional<Node> value = d.getChildByFieldName("value");
+            if (id.isEmpty() || value.isEmpty() || !id.get().getType().equals("identifier")) continue;
+            String name = st.text(id.get());
+            if (!name.startsWith(ID_PREFIX)) continue;
+            String raw = st.text(value.get()).strip();
+            Matcher m = STRING_LITERAL.matcher(raw);
+            String literal = m.matches() ? m.group(1) : null;
+            int row = id.get().getStartPoint().row();
+            // A `static` on its own line above the declaration is part of it, not a separator.
+            int docRow = n.getStartPoint().row();
+            String doc = st.docComment(docRow);
+            if (docRow != row) {
+                String trailing = st.trailingComment(row);
+                doc = trailing.isEmpty() ? doc : (doc.isEmpty() ? trailing : doc + "\n" + trailing);
+            }
+            st.defs.add(new MessageIdDef(name, literal, raw, st.loc(id.get()), DefKind.VARIABLE, doc));
+        }
+    }
+
+    private static String onClass(Node n, FileState st) {
         Optional<Node> name = n.getChildByFieldName("name");
         Optional<Node> body = n.getChildByFieldName("body");
         if (name.isEmpty() || body.isEmpty()) {
-            return; // forward declaration or anonymous
+            return null; // forward declaration or anonymous
         }
+        String className = st.text(name.get());
         List<String> bases = new ArrayList<>();
         for (Node child : n.getNamedChildren()) {
             if (!child.getType().equals("base_class_clause")) {
@@ -291,7 +563,121 @@ public final class CppFileScanner implements AutoCloseable {
                 }
             }
         }
-        st.classes.add(new ClassDecl(st.text(name.get()), List.copyOf(bases), st.loc(name.get())));
+        st.classes.add(new ClassDecl(className, List.copyOf(bases), st.loc(name.get())));
+
+        List<StructField> fields = new ArrayList<>();
+        for (Node f : body.get().getNamedChildren()) {
+            if (!f.getType().equals("field_declaration")) continue;
+            String ftype = f.getChildByFieldName("type").map(st::text).orElse("");
+            int row = f.getEndPoint().row();
+            String comment = "";
+            Optional<Node> next = f.getNextSibling();
+            if (next.isPresent() && next.get().getType().equals("comment")
+                    && next.get().getStartPoint().row() == row) {
+                comment = stripComment(st.text(next.get()));
+            }
+            for (Node d : f.getChildrenByFieldName("declarator")) {
+                fields.add(new StructField(ftype, st.text(d), comment));
+            }
+        }
+        int row = n.getStartPoint().row();
+        st.structs.add(new StructDef(className, st.loc(name.get()), List.copyOf(fields),
+                st.commentAbove(row), st.isPacked(st.start(n)), st.text(n)));
+        return className;
+    }
+
+    private static FunctionDef onFunction(Node n, FileState st, String enclosingClass) {
+        Optional<Node> body = n.getChildByFieldName("body");
+        Optional<Node> decl = n.getChildByFieldName("declarator");
+        while (decl.isPresent() && !decl.get().getType().equals("function_declarator")) {
+            decl = decl.get().getChildByFieldName("declarator");
+        }
+        if (body.isEmpty() || decl.isEmpty()) return null;
+        Optional<Node> nameNode = decl.get().getChildByFieldName("declarator");
+        if (nameNode.isEmpty()) return null;
+        Node nn = nameNode.get();
+        String cls = enclosingClass;
+        String name;
+        String full = st.text(nn).replaceAll("\\s+", "");
+        int cut = nn.getType().equals("qualified_identifier") ? full.lastIndexOf("::") : -1;
+        if (cut > 0) {
+            cls = full.substring(0, cut);
+            name = full.substring(cut + 2);
+        } else {
+            name = st.text(nn).strip();
+        }
+        FunctionDef fd = new FunctionDef(cls, name, st.loc(nn), st.span(body.get()));
+        st.functions.add(fd);
+        return fd;
+    }
+
+    /** {@code rec.U64(LANF_X, v)} and friends: record a payload field write or read. */
+    private static void onCall(Node call, FileState st, String function) {
+        Optional<Node> fn = call.getChildByFieldName("function");
+        if (fn.isEmpty() || !fn.get().getType().equals("field_expression")) return;
+        String method = fn.get().getChildByFieldName("field").map(st::text).orElse("");
+        AccessRole role = RECORD_WRITERS.contains(method) ? AccessRole.WRITE
+                : RECORD_READERS.contains(method) ? AccessRole.READ : null;
+        if (role == null) return;
+        Optional<Node> args = call.getChildByFieldName("arguments");
+        if (args.isEmpty() || args.get().getNamedChildCount() == 0) return;
+        Node first = args.get().getNamedChild(0).orElseThrow();
+        if (!first.getType().equals("identifier")) return;
+        String field = st.text(first);
+        if (FIELD_PREFIXES.stream().noneMatch(field::startsWith)) return;
+        // Located at the field argument: chained calls all start at the same receiver.
+        st.accesses.add(new RecordAccess(field, method, role, receiverRoot(call, fn.get(), st),
+                st.loc(first), st.start(first), function));
+    }
+
+    /**
+     * The record variable a call chain starts from: {@code h} in {@code h.U64(..).Str(..)}. For a
+     * temporary ({@code lan::Rec().Str(..)}) it is the variable the whole chain initializes or is
+     * assigned to, or null.
+     */
+    private static String receiverRoot(Node call, Node fieldExpr, FileState st) {
+        Optional<Node> obj = fieldExpr.getChildByFieldName("argument");
+        while (obj.isPresent()) {
+            Node o = obj.get();
+            switch (o.getType()) {
+                case "identifier" -> {
+                    return st.text(o);
+                }
+                case "call_expression" -> {
+                    Optional<Node> f = o.getChildByFieldName("function");
+                    if (f.isPresent() && f.get().getType().equals("field_expression")) {
+                        obj = f.get().getChildByFieldName("argument");
+                        continue;
+                    }
+                    obj = Optional.empty();
+                }
+                case "parenthesized_expression", "pointer_expression" -> obj = Optional.ofNullable(o.getNamedChild(0).orElse(null));
+                default -> obj = Optional.empty();
+            }
+        }
+        // A temporary: climb to the outermost call of the chain and see what it initializes.
+        Node top = call;
+        while (true) {
+            Optional<Node> p = top.getParent();
+            if (p.isPresent() && p.get().getType().equals("field_expression")
+                    && p.get().getParent().map(g -> g.getType().equals("call_expression")).orElse(false)) {
+                top = p.get().getParent().get();
+            } else {
+                break;
+            }
+        }
+        Optional<Node> p = top.getParent();
+        if (p.isPresent()) {
+            Node parent = p.get();
+            if (parent.getType().equals("init_declarator")) {
+                return parent.getChildByFieldName("declarator").map(st::text).orElse(null);
+            }
+            if (parent.getType().equals("assignment_expression")) {
+                return parent.getChildByFieldName("left").filter(l -> l.getType().equals("identifier"))
+                        .map(st::text).orElse(null);
+            }
+        }
+        return null;
     }
 
     /** A macro argument list read from source text. {@code end} is the offset after ')'. */

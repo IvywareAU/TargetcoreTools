@@ -1,11 +1,16 @@
 package com.ivyware.targetcore.tools.index;
 
 import com.ivyware.targetcore.tools.index.Model.ClassDecl;
+import com.ivyware.targetcore.tools.index.Model.FieldConstDef;
 import com.ivyware.targetcore.tools.index.Model.FileScan;
+import com.ivyware.targetcore.tools.index.Model.FunctionDef;
+import com.ivyware.targetcore.tools.index.Model.IdUse;
 import com.ivyware.targetcore.tools.index.Model.MapDecl;
 import com.ivyware.targetcore.tools.index.Model.MapDef;
 import com.ivyware.targetcore.tools.index.Model.MapEntry;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
+import com.ivyware.targetcore.tools.index.Model.RecordAccess;
+import com.ivyware.targetcore.tools.index.Model.StructDef;
 import com.ivyware.targetcore.tools.index.Model.Warning;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -42,8 +47,19 @@ public final class Index {
     private final Map<MapFamily, Map<String, MapDef>> mapsByClass;
     private final Map<String, ClassDecl> classesByName;
     private final Map<MapEntry, MapDef> mapOfEntry = new IdentityHashMap<>();
+    private final List<IdUse> uses;
+    private final Map<String, List<IdUse>> usesByName;
+    private final Map<Path, List<IdUse>> usesByFile;
+    private final Map<Path, List<MessageIdDef>> defsByFile;
+    private final Map<String, List<MessageIdDef>> defsByLiteral;
+    private final Map<String, List<FunctionDef>> functionsByName;
+    private final Map<String, List<StructDef>> structsByName;
+    private final Map<String, FieldConstDef> fieldConstsByName;
+    private final List<FieldConstDef> fieldConsts;
+    private final Map<Path, List<RecordAccess>> accessesByFile;
 
-    Index(List<Path> roots, List<FileScan> scans, List<Warning> extraWarnings) {
+    /** Builds an index from per-file scans. {@code extraWarnings} are added to the scans' own. */
+    public Index(List<Path> roots, List<FileScan> scans, List<Warning> extraWarnings) {
         this.roots = List.copyOf(roots);
         this.files = List.copyOf(scans);
         List<MapDef> m = new ArrayList<>();
@@ -84,6 +100,84 @@ public final class Index {
         }
         this.classesByName = cls;
         this.warnings = List.copyOf(w);
+
+        List<IdUse> us = new ArrayList<>();
+        Map<Path, List<IdUse>> ubf = new LinkedHashMap<>();
+        Map<Path, List<MessageIdDef>> dbf = new LinkedHashMap<>();
+        Map<String, List<FunctionDef>> fbn = new LinkedHashMap<>();
+        Map<String, List<StructDef>> sbn = new LinkedHashMap<>();
+        Map<String, FieldConstDef> fc = new LinkedHashMap<>();
+        Map<Path, List<RecordAccess>> abf = new LinkedHashMap<>();
+        for (FileScan f : scans) {
+            us.addAll(f.uses());
+            if (!f.uses().isEmpty()) ubf.put(f.file(), f.uses());
+            if (!f.idDefs().isEmpty()) dbf.put(f.file(), f.idDefs());
+            if (!f.accesses().isEmpty()) abf.put(f.file(), f.accesses());
+            for (FunctionDef fd : f.functions()) fbn.computeIfAbsent(fd.qualifiedName(), k -> new ArrayList<>()).add(fd);
+            for (StructDef sd : f.structs()) sbn.computeIfAbsent(sd.name(), k -> new ArrayList<>()).add(sd);
+            for (FieldConstDef c : f.fieldConsts()) fc.putIfAbsent(c.name(), c);
+        }
+        this.uses = List.copyOf(us);
+        this.usesByName = uses.stream().collect(Collectors.groupingBy(
+                IdUse::name, TreeMap::new, Collectors.toUnmodifiableList()));
+        this.usesByFile = ubf;
+        this.defsByFile = dbf;
+        this.defsByLiteral = idDefs.stream().filter(x -> x.wireLiteral() != null).collect(Collectors.groupingBy(
+                MessageIdDef::wireLiteral, TreeMap::new, Collectors.toUnmodifiableList()));
+        this.functionsByName = fbn;
+        this.structsByName = sbn;
+        this.fieldConstsByName = fc;
+        this.fieldConsts = List.copyOf(fc.values());
+        this.accessesByFile = abf;
+    }
+
+    /** Non-definition occurrences of {@code P2Pmsg_} identifiers, all kinds. */
+    public List<IdUse> uses() { return uses; }
+
+    public List<IdUse> usesOf(String name) {
+        return usesByName.getOrDefault(name, List.of());
+    }
+
+    public List<IdUse> usesIn(Path file) {
+        return usesByFile.getOrDefault(file, List.of());
+    }
+
+    public List<MessageIdDef> definitionsIn(Path file) {
+        return defsByFile.getOrDefault(file, List.of());
+    }
+
+    /** Definitions whose wire literal is {@code literal}, possibly under several macro names. */
+    public List<MessageIdDef> definitionsWithLiteral(String literal) {
+        return defsByLiteral.getOrDefault(literal, List.of());
+    }
+
+    /** All message ID names that have a definition, sorted. */
+    public Set<String> definedIds() {
+        return defsByName.keySet();
+    }
+
+    public List<FunctionDef> functionsNamed(String qualifiedName) {
+        return functionsByName.getOrDefault(qualifiedName, List.of());
+    }
+
+    public List<StructDef> structsNamed(String name) {
+        return structsByName.getOrDefault(name, List.of());
+    }
+
+    public List<StructDef> structs() {
+        return structsByName.values().stream().flatMap(List::stream).toList();
+    }
+
+    public Optional<FieldConstDef> fieldConst(String name) {
+        return Optional.ofNullable(fieldConstsByName.get(name));
+    }
+
+    public List<FieldConstDef> fieldConsts() {
+        return fieldConsts;
+    }
+
+    public List<RecordAccess> accessesIn(Path file) {
+        return accessesByFile.getOrDefault(file, List.of());
     }
 
     public List<Path> roots() { return roots; }

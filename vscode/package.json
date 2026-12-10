@@ -1,0 +1,54 @@
+{
+  "name": "targetcore-tools",
+  "displayName": "TargetCore Tools",
+  "description": "Message-level navigation for TargetCore and Msgcore: go to a message's definition, find its handlers and senders, see its payload on hover.",
+  "version": "0.1.0",
+  "publisher": "ivyware",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": { "vscode": "^1.140.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:cpp", "onLanguage:c"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "targetcoreTools.restart", "title": "TargetCore: Restart Language Server" }
+    ],
+    "configuration": {
+      "title": "TargetCore Tools",
+      "properties": {
+        "targetcoreTools.java.path": {
+          "type": "string",
+          "default": "",
+          "description": "Java 25+ executable. Empty: JAVA_HOME\\bin\\java, then java on PATH."
+        },
+        "targetcoreTools.server.jar": {
+          "type": "string",
+          "default": "",
+          "description": "targetcore-tools.jar to run. Empty: the jar bundled with the extension."
+        },
+        "targetcoreTools.extraRoots": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["C:\\_Dev\\_ClaudeCode\\MSCS\\Targetcore"],
+          "description": "Folders indexed in addition to the workspace folders, e.g. Targetcore so framework IDs such as P2Pmsg_BCast resolve."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "copy-server": "node -e \"const fs=require('fs');fs.mkdirSync('server',{recursive:true});fs.copyFileSync('../app/build/libs/targetcore-tools.jar','server/targetcore-tools.jar')\"",
+    "package": "npm run compile && npm run copy-server && vsce package --allow-missing-repository --skip-license"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.140.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^6.0.0"
+  }
+}
