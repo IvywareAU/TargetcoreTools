@@ -1,0 +1,17 @@
+# Gradle / Java
+.gradle/
+build/
+out/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDEs
+.idea/
+.vs/
+*.iml
+
+# VS Code extension
+vscode/node_modules/
+vscode/out/
+*.vsix

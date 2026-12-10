@@ -1,0 +1,118 @@
+# LSP and DAP plan for TargetCore and Msgcore
+
+Exported from the Claude doc "LSP and DAP plan for TargetCore and Msgcore", 10 Dec 2026.
+This file is the working copy: update the Status column in "Milestones" as phases finish.
+
+## Goal and scope
+
+The plan adds message-level tooling to TargetCore and Msgcore: an LSP server that understands messages, handlers and hubs, and a DAP adapter that debugs a running node one message at a time. Neither library is a language, so neither protocol applies directly. Both apply to the layer above the code: the messages, hubs and routes that clangd and a C++ debugger cannot see.
+
+- **In scope:** Msgcore message definitions, TargetCore MAP dispatch tables, hub addresses and routes, and live nodes reached over the existing transports.
+- **Out of scope:** C++ and Java language features (clangd and jdtls already cover them) and source-level stepping (cppdbg, lldb and the Java debugger cover it). The new tools run beside these, not in place of them.
+- **Target:** the current production libraries, not the _NextStep C++23 rewrite. The debug channel is specified as a protocol so _NextStep can implement it later.
+
+## What the tooling reads and inspects
+
+| Artifact | Where it lives | LSP adds | DAP adds |
+| --- | --- | --- | --- |
+| Message definitions | Msgcore types and fields, C++ headers, Java Panama bindings | Hover shows the field layout; find every use of a message ID | Decoded field values for each message in flight |
+| MAP dispatch entries | TargetCore handler maps in C++ | Go from a message ID to its handlers and back; warn on unhandled IDs | Break when a given entry fires |
+| Hubs and routes | Hub addresses in code and configuration | Complete and validate hub addresses | Show each hop a message took as a stack |
+| Pump threads and queues | Runtime only | None | Threads, queue depth, pause and single-step delivery |
+
+Transports (TCP, named pipes, RS-232, DMX512) stay invisible to the editor. They matter only as the channel the debug adapter attaches through and as a constraint on pausing (see Risks).
+
+## Architecture
+
+Build one Java core and put two thin front ends on it. The index and the Msgcore decoder are needed by both tools, so they are written once.
+
+| Component | Role | Talks to |
+| --- | --- | --- |
+| Editor (VS Code first; Helix, Neovim, Zed) | Hosts all servers | targetcore-lsp (LSP), targetcore-dap (DAP), clangd/cppdbg |
+| targetcore-lsp | Go to handler, find senders, diagnostics, completion | Shared core |
+| targetcore-dap | Message breakpoints, pump threads, decoded fields | Shared core |
+| Shared core (Java, LSP4J) | Message index (IDs, handlers, hubs, routes); Msgcore decoder | Source tree (indexes), running node (attaches) |
+| clangd, cppdbg (existing, unchanged) | C++ code and stepping | Running node (native attach) |
+| Running node | Debug hub, off by default | TCP or named-pipe transport |
+
+- **Language:** Java with Eclipse LSP4J, which implements both LSP and DAP. TargetCore and Msgcore are reached through the existing Panama bindings, so the decoder reuses production code instead of re-implementing the wire format.
+- **Packaging:** one executable jar with two entry points, `lsp` and `dap`, wrapped in a single VS Code extension. Other editors launch the same jar.
+- **Debug channel:** debug-hub messages carried on TargetCore's own transports. The message set is versioned, so _NextStep can implement it later.
+
+## LSP server: features by phase
+
+The server runs as a second language server on the same C++ and Java files, beside clangd and jdtls. It answers only questions about messages, so it never competes with the native servers.
+
+**L1: Index and navigate (read-only)**
+
+- Build an index of message IDs, MAP entries, handlers, send sites and hub addresses with tree-sitter. MAP tables are literal BEGIN_P2PeerMsg_MAP / ON_P2PeerMsg macro calls and IDs are `#define P2Pmsg_X L"..."` lines, so no compiler front end is needed.
+- `textDocument/definition` on a message ID jumps to its definition; `references` lists every handler and send site.
+- `hover` shows the message's field layout and its handler count.
+- `workspace/symbol` finds any message or hub by name.
+
+**L2: Diagnostics and editing**
+
+- Warnings: a message ID with no handler, a duplicate ID, a handler signature that doesn't match the message, a hub address that doesn't resolve.
+- Completion for message IDs and hub addresses.
+- `rename` of a message across C++ and the Java bindings together.
+- Code lens above each handler: "3 senders, 2 routes".
+
+**L3: Live link**
+
+- With a node attached through the debug channel, hover adds live figures: last seen, rate, and current queue depth.
+- Inlay hints show which hub a send call resolves to at run time.
+
+## DAP adapter: features by phase
+
+The adapter debugs messages, not instructions. It maps DAP's concepts onto TargetCore's runtime, so any DAP editor shows a node's message flow in its normal debug panes. A native debugger can run alongside it in a compound launch when you need to step into the C++.
+
+| DAP concept | TargetCore meaning |
+| --- | --- |
+| Thread | A pump thread |
+| Stack frames | The hops a message took: origin, each hub, then the handler |
+| Variables | The message's fields, decoded through Msgcore |
+| Function breakpoint | Break when a message ID reaches a handler or hub |
+| Conditional breakpoint | The same, filtered on a field value |
+| Pause and step | Hold the pumps, then deliver one message |
+| Evaluate | Inject a message, or read a hub's queue |
+| Output events | A live tail of routed traffic |
+
+The node side needs a **debug hub**: an instrumented pump, compiled in by a build flag, that exposes this state as TargetCore messages. The adapter reaches it through TargetCore's own TCP or named-pipe transport, so no new wire protocol is needed.
+
+**D1: Attach and observe.** Attach to a node, list pump threads and queues, and tail traffic in the debug console with decoded fields. Read-only, so safe on a live system.
+
+**D2: Break and step.** Message breakpoints, pause and single-message stepping, and the hop stack and variables for the held message.
+
+**D3: Change and replay.** Edit a held message's fields before delivery, inject messages from the console, and record a traffic trace to replay into a test node.
+
+## Milestones
+
+About 15 weeks of full-time work for one developer; rough estimates, to be revised after Phase 0. Usable navigation after 5 weeks, message debugging after 12.
+
+| Phase | Weeks | Work | Gate | Status |
+| --- | --- | --- | --- | --- |
+| 0. Foundations | 2 | Tree-sitter index of P2PeerMsg_MAP tables and P2Pmsg_ vocabulary headers; debug-hub message set v0 | The index finds all 155 map entries in DspChain, P2PeerWeb and P2PeerLan | Not started |
+| 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Not started |
+| 2. DAP observe (D1) | 3 | Debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Not started |
+| 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Not started |
+| 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Not started |
+
+Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) is left out of the estimate: add about 3 weeks if D2 proves its worth.
+
+## Risks and open questions
+
+**Open questions**
+
+- Settled: each project keeps its IDs as `#define P2Pmsg_X L"..."` in one vocabulary header (WebMsg.h, LanMsg.h, DspMsg.h), and all 155 map entries across DspChain, P2PeerWeb and P2PeerLan are literal and outside `#if` blocks. Tree-sitter is enough; libclang is dropped.
+- Do message IDs appear as constants in the Java Panama bindings, or only in C++? That decides whether the index covers Java.
+- Which editors matter? VS Code comes first; Visual Studio needs a custom VSIX and costs extra.
+
+**Risks**
+
+| Risk | Effect | Mitigation |
+| --- | --- | --- |
+| Pausing pumps on RS-232 or DMX512 links | Peers time out or devices misbehave | Observe-only mode by default; pause allowed only on TCP and named-pipe nodes, or with an explicit flag |
+| Debug hub left on in production | An open control port into a live system | Off unless the build flag is set; bound to localhost; adapter must authenticate |
+| Instrumentation overhead | Slower pumps even when nobody is attached | Compile-time flag, so release builds pay nothing |
+| The C++23 line has no MAP tables | Calculator-style hubs compare topic strings inside handle(), so a tree-sitter rule finds them only by pattern | Scope v1 to the macro-map line; for C++23, add topic constants or read the topic catalogue the design export already produces |
+| Running beside clangd | Duplicate hovers or diagnostics | Answer only on message symbols; return nothing elsewhere |
