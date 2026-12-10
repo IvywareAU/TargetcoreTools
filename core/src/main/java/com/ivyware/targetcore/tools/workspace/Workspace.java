@@ -43,6 +43,7 @@ public final class Workspace implements AutoCloseable {
     private CppFileScanner scanner;
 
     private volatile Index index;
+    private volatile Consumer<Index> onIndex = i -> { };
 
     public Workspace(List<Path> roots, boolean includeAll, Consumer<String> log) {
         this.roots = roots.stream().map(Workspace::normalize).distinct().toList();
@@ -99,6 +100,26 @@ public final class Workspace implements AutoCloseable {
             throw new IllegalStateException("indexing failed", e.getCause());
         }
         return index;
+    }
+
+    /**
+     * Called on the index thread with each new snapshot, the first included. Keep it short: the
+     * next re-scan waits for it.
+     */
+    public void setIndexListener(Consumer<Index> listener) {
+        onIndex = listener == null ? i -> { } : listener;
+    }
+
+    /** The text the index sees for a file: the editor buffer if open, else the file on disk. */
+    public java.util.Optional<String> text(Path file) {
+        Path f = normalize(file);
+        String t = overlays.get(f);
+        if (t != null) return java.util.Optional.of(t);
+        try {
+            return java.util.Optional.of(Indexer.read(f));
+        } catch (IOException e) {
+            return java.util.Optional.empty();
+        }
     }
 
     /** An editor opened or changed a buffer: index its text instead of the file on disk. */
@@ -165,6 +186,11 @@ public final class Workspace implements AutoCloseable {
 
     private void rebuild() {
         index = new Index(roots, List.copyOf(scans.values()), List.of());
+        try {
+            onIndex.accept(index);
+        } catch (RuntimeException e) {
+            log.accept("index listener failed: " + e);
+        }
     }
 
     @Override

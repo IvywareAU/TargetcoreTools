@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.ivyware.targetcore.tools.dap.DapAttachGateTest.Adapter;
-import com.ivyware.targetcore.tools.dap.DapAttachGateTest.Node;
+import com.ivyware.targetcore.tools.debug.AlexTestNode;
 import com.ivyware.targetcore.tools.debug.TargetcoreDebugLink;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -74,7 +74,7 @@ class DapBreakGateTest {
         Files.writeString(sec.resolve("allow.txt"), me.allowLine() + "\n");
         List<String> sent = new ArrayList<>();
 
-        try (Node node = Node.start(tmp.resolve("node"), FLAGGED, sec)) {
+        try (AlexTestNode node = AlexTestNode.start(tmp.resolve("node"), FLAGGED, sec)) {
             Path nodePub = sec.resolve("debug.key.pub");
             waitFor(() -> Files.isRegularFile(nodePub) && listening(DEBUG_PORT), 15, "the node's debug hub; stderr:\n" + node.stderr());
 

@@ -50,17 +50,18 @@ The server runs as a second language server on the same C++ and Java files, besi
 - `hover` shows the message's field layout and its handler count.
 - `workspace/symbol` finds any message or hub by name.
 
-**L2: Diagnostics and editing**
+**L2: Diagnostics and editing** (as built: [docs/lsp-l2-l3.md](docs/lsp-l2-l3.md))
 
-- Warnings: a message ID with no handler, a duplicate ID, a handler signature that doesn't match the message, a hub address that doesn't resolve.
+- Warnings: a message ID with no handler, a duplicate ID, a handler signature that doesn't match the message, a hub address that doesn't resolve. (As built: "no handler" is Information, since a receiver may live outside the index; hub addresses are not checked, since the corpus builds them at run time.)
 - Completion for message IDs and hub addresses.
-- `rename` of a message across C++ and the Java bindings together.
+- `rename` of a message across C++ and the Java bindings together. (Built for C++ only: the Java bindings carry topic strings, never `P2Pmsg_` constants.)
 - Code lens above each handler: "3 senders, 2 routes".
 
 **L3: Live link**
 
 - With a node attached through the debug channel, hover adds live figures: last seen, rate, and current queue depth.
 - Inlay hints show which hub a send call resolves to at run time.
+- The language server attaches itself (`targetcore.live.attach`); a node takes one adapter at a time, so not while the debugger is attached.
 
 ## DAP adapter: features by phase
 
@@ -95,7 +96,7 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Done (11 Dec 2026) |
 | 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Done (11 Dec 2026) |
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Done (11 Dec 2026) |
-| 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Not started |
+| 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Done (11 Dec 2026) |
 
 Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) is left out of the estimate: add about 3 weeks if D2 proves its worth.
 

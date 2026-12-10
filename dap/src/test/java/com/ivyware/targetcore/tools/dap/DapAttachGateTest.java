@@ -7,16 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.ivyware.targetcore.tools.debug.AlexTestNode;
 import com.ivyware.targetcore.tools.debug.TargetcoreDebugLink;
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,14 +43,14 @@ import org.junit.jupiter.api.io.TempDir;
  * Panama link. A second test runs the same node on the unflagged DLL: the debug port refuses.
  */
 class DapAttachGateTest {
-    static final Path ALEX = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\_Targetcore_UseExamples\\DirectExamples\\out\\x64\\Debug");
-    static final Path FLAGGED = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\Targetcore\\out\\x64\\DebugHub");
-    static final Path UNFLAGGED = TargetcoreDebugLink.DEFAULT_DLL_DIR;
-    static final Path TARGETCORE_SRC = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\Targetcore");
-    static final int NODE_PORT = 7777;
-    static final int DEBUG_PORT = 7790;
+    static final Path ALEX = AlexTestNode.ALEX;
+    static final Path FLAGGED = AlexTestNode.FLAGGED;
+    static final Path UNFLAGGED = AlexTestNode.UNFLAGGED;
+    static final Path TARGETCORE_SRC = AlexTestNode.TARGETCORE_SRC;
+    static final int NODE_PORT = AlexTestNode.NODE_PORT;
+    static final int DEBUG_PORT = AlexTestNode.DEBUG_PORT;
     static final int CYCLES = 10;
-    static final String NODE_DEBUG_ADDRESS = "AlexTest.Debug";
+    static final String NODE_DEBUG_ADDRESS = AlexTestNode.NODE_DEBUG_ADDRESS;
     /** "gate-" as AlexTest sends it (UTF-16LE), as the node renders the raw payload in hex. */
     static final String GATE_HEX = HexFormat.of().formatHex("gate-".getBytes(StandardCharsets.UTF_16LE));
 
@@ -71,7 +66,7 @@ class DapAttachGateTest {
         var me = TargetcoreDebugLink.identity(stateDir);
         Files.writeString(sec.resolve("allow.txt"), me.allowLine() + "\n");
 
-        try (Node node = Node.start(tmp.resolve("node"), FLAGGED, sec)) {
+        try (AlexTestNode node = AlexTestNode.start(tmp.resolve("node"), FLAGGED, sec)) {
             Path nodePub = sec.resolve("debug.key.pub");
             waitFor(() -> Files.isRegularFile(nodePub) && listening(DEBUG_PORT), 15, "the node's debug hub to listen on "
                     + DEBUG_PORT + "; node stderr:\n" + node.stderr());
@@ -102,7 +97,7 @@ class DapAttachGateTest {
     }
 
     /** One attach, threads, watch on, traffic, watch off, disconnect. Returns a sample traffic line. */
-    private String cycle(int n, Path nodePub, Path stateDir, List<String> roots, Node node) throws Exception {
+    private String cycle(int n, Path nodePub, Path stateDir, List<String> roots, AlexTestNode node) throws Exception {
         try (Adapter a = Adapter.open()) {
             a.dap.initialize(new InitializeRequestArguments()).get(10, TimeUnit.SECONDS);
             a.dap.attach(attachArgs(nodePub, stateDir, roots)).get(60, TimeUnit.SECONDS);
@@ -148,7 +143,7 @@ class DapAttachGateTest {
         var me = TargetcoreDebugLink.identity(stateDir);
         Files.writeString(sec.resolve("allow.txt"), me.allowLine() + "\n");
 
-        try (Node node = Node.start(tmp.resolve("node"), UNFLAGGED, sec)) {
+        try (AlexTestNode node = AlexTestNode.start(tmp.resolve("node"), UNFLAGGED, sec)) {
             send("gate-unflagged-1");
             waitFor(() -> node.received("gate-unflagged-1"), 10, "the node to print gate-unflagged-1");
 
@@ -197,24 +192,11 @@ class DapAttachGateTest {
     }
 
     static boolean listening(int port) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", port), 300);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
+        return AlexTestNode.listening(port);
     }
 
-    interface Check {
-        boolean ok() throws Exception;
-    }
-
-    static void waitFor(Check c, int seconds, String what) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
-        while (!c.ok()) {
-            if (System.nanoTime() > deadline) fail("timed out after " + seconds + " s waiting for " + what);
-            java.lang.Thread.sleep(100);
-        }
+    static void waitFor(AlexTestNode.Check c, int seconds, String what) throws Exception {
+        AlexTestNode.waitFor(c, seconds, what);
     }
 
     private static String waitForLine(Adapter a, java.util.function.Predicate<String> p, int seconds) throws Exception {
@@ -235,89 +217,8 @@ class DapAttachGateTest {
         return dap.evaluate(a).get(10, TimeUnit.SECONDS).getResult();
     }
 
-    /** Runs {@code AlexTest send 127.0.0.1 <text>} from AlexTest's own folder; returns its exit code. */
     static int send(String text) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(ALEX.resolve("AlexTest.exe").toString(), "send", "127.0.0.1", text)
-                .directory(ALEX.toFile())
-                .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
-        pb.environment().keySet().removeIf(k -> k.startsWith("P2P_DEBUG_HUB"));
-        Process p = pb.start();
-        if (!p.waitFor(30, TimeUnit.SECONDS)) {
-            p.destroyForcibly();
-            return -1;
-        }
-        return p.exitValue();
-    }
-
-    /** A copy of AlexTest.exe beside one Targetcore build, running as the TCP server. */
-    static final class Node implements AutoCloseable {
-        final Process process;
-        final List<String> out = new CopyOnWriteArrayList<>();
-        final StringBuffer err = new StringBuffer();
-
-        private Node(Process process) {
-            this.process = process;
-        }
-
-        static Node start(Path dir, Path dllDir, Path sec) throws IOException {
-            Files.createDirectories(dir);
-            Files.copy(ALEX.resolve("AlexTest.exe"), dir.resolve("AlexTest.exe"));
-            Files.copy(dllDir.resolve("Targetcore.dll"), dir.resolve("Targetcore.dll"));
-            Files.copy(dllDir.resolve("Msgcore.dll"), dir.resolve("Msgcore.dll"));
-            ProcessBuilder pb = new ProcessBuilder(dir.resolve("AlexTest.exe").toString()).directory(dir.toFile());
-            pb.environment().put("P2P_DEBUG_HUB_PORT", String.valueOf(DEBUG_PORT));
-            pb.environment().put("P2P_DEBUG_HUB_SEC", sec.toString());
-            Node n = new Node(pb.start());
-            // AlexTest writes stdout in UTF-16 (_O_U16TEXT); Targetcore writes stderr in the ANSI code page.
-            pump(n.process.getInputStream(), StandardCharsets.UTF_16LE, n.out::add);
-            pump(n.process.getErrorStream(), Charset.defaultCharset(), l -> n.err.append(l).append('\n'));
-            return n;
-        }
-
-        private static void pump(InputStream in, Charset cs, java.util.function.Consumer<String> sink) {
-            java.lang.Thread t = new java.lang.Thread(() -> {
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(in, cs))) {
-                    for (String l; (l = r.readLine()) != null; ) sink.accept(l);
-                } catch (IOException e) {
-                    // the node exited
-                }
-            }, "alextest-output");
-            t.setDaemon(true);
-            t.start();
-        }
-
-        boolean alive() {
-            return process.isAlive();
-        }
-
-        boolean received(String text) {
-            return out.contains("  > " + text);
-        }
-
-        int receivedCount() {
-            return (int) out.stream().filter(l -> l.startsWith("[SERVER] BCast from 'AlexTest.Client'")).count();
-        }
-
-        String stderr() {
-            return err.toString();
-        }
-
-        /** Presses Enter, as AlexTest's server waits for; returns the exit code. */
-        int stop() throws Exception {
-            process.getOutputStream().write('\n');
-            process.getOutputStream().flush();
-            if (!process.waitFor(15, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                fail("node did not exit after Enter");
-            }
-            return process.exitValue();
-        }
-
-        @Override
-        public void close() {
-            if (process.isAlive()) process.destroyForcibly();
-        }
+        return AlexTestNode.send(text);
     }
 
     /** Sends gate-1, gate-2, ... one AlexTest client process at a time until stopped. */

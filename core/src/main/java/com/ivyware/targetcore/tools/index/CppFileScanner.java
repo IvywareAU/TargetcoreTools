@@ -9,6 +9,8 @@ import com.ivyware.targetcore.tools.index.Model.DefKind;
 import com.ivyware.targetcore.tools.index.Model.FieldConstDef;
 import com.ivyware.targetcore.tools.index.Model.FileScan;
 import com.ivyware.targetcore.tools.index.Model.FunctionDef;
+import com.ivyware.targetcore.tools.index.Model.MethodDecl;
+import com.ivyware.targetcore.tools.index.Model.Signature;
 import com.ivyware.targetcore.tools.index.Model.IdUse;
 import com.ivyware.targetcore.tools.index.Model.MapDecl;
 import com.ivyware.targetcore.tools.index.Model.MapDef;
@@ -104,7 +106,8 @@ public final class CppFileScanner implements AutoCloseable {
                     List.copyOf(st.decls), List.copyOf(st.classes), List.copyOf(st.warnings),
                     List.copyOf(uses), List.copyOf(st.functions), List.copyOf(st.structs),
                     List.copyOf(st.fieldConsts),
-                    st.accesses.stream().sorted(java.util.Comparator.comparingInt(RecordAccess::offset)).toList());
+                    st.accesses.stream().sorted(java.util.Comparator.comparingInt(RecordAccess::offset)).toList(),
+                    List.copyOf(st.methods));
         }
     }
 
@@ -123,6 +126,7 @@ public final class CppFileScanner implements AutoCloseable {
         final List<StructDef> structs = new ArrayList<>();
         final List<FieldConstDef> fieldConsts = new ArrayList<>();
         final List<RecordAccess> accesses = new ArrayList<>();
+        final List<MethodDecl> methods = new ArrayList<>();
 
         FileState(Path file, String text) {
             this.file = file;
@@ -577,6 +581,11 @@ public final class CppFileScanner implements AutoCloseable {
                 comment = stripComment(st.text(next.get()));
             }
             for (Node d : f.getChildrenByFieldName("declarator")) {
+                Optional<Node> fn = functionDeclarator(d);
+                if (fn.isPresent()) {
+                    onMethodDecl(f, d, fn.get(), st, className);
+                    continue;
+                }
                 fields.add(new StructField(ftype, st.text(d), comment));
             }
         }
@@ -608,7 +617,106 @@ public final class CppFileScanner implements AutoCloseable {
         }
         FunctionDef fd = new FunctionDef(cls, name, st.loc(nn), st.span(body.get()));
         st.functions.add(fd);
+        Node fnDecl = decl.get();
+        n.getChildByFieldName("declarator").ifPresent(outer ->
+                st.methods.add(new MethodDecl(fd.className(), fd.name(), signature(n, outer, fnDecl, st), fd.loc(), true)));
         return fd;
+    }
+
+    /** The function_declarator under a declarator (through pointer and reference declarators), if any. */
+    private static Optional<Node> functionDeclarator(Node d) {
+        Optional<Node> x = Optional.of(d);
+        while (x.isPresent()) {
+            String t = x.get().getType();
+            if (t.equals("function_declarator")) return x;
+            if (!t.equals("pointer_declarator") && !t.equals("reference_declarator")) return Optional.empty();
+            Optional<Node> next = x.get().getChildByFieldName("declarator");
+            if (next.isEmpty() && t.equals("reference_declarator")) next = x.get().getNamedChild(0);
+            x = next;
+        }
+        return Optional.empty();
+    }
+
+    /** A member function declared in a class body: {@code virtual msgRESULT OnX(P2PeerMsg* p);}. */
+    private static void onMethodDecl(Node field, Node outer, Node fn, FileState st, String className) {
+        Optional<Node> nameNode = fn.getChildByFieldName("declarator");
+        if (nameNode.isEmpty()) return;
+        String name = st.text(nameNode.get()).strip();
+        if (!name.matches("~?[A-Za-z_]\\w*")) return; // operators, qualified names
+        st.methods.add(new MethodDecl(className, name, signature(field, outer, fn, st), st.loc(nameNode.get()), false));
+    }
+
+    /**
+     * The signature of a function whose declaration node is {@code decl} (a function_definition or
+     * field_declaration), outer declarator {@code outer} and function_declarator {@code fn}.
+     */
+    private static Signature signature(Node decl, Node outer, Node fn, FileState st) {
+        StringBuilder ret = new StringBuilder(decl.getChildByFieldName("type").map(st::text).orElse(""));
+        for (Node x = outer; x != null && !x.getType().equals("function_declarator"); ) {
+            if (x.getType().equals("pointer_declarator")) ret.append('*');
+            else if (x.getType().equals("reference_declarator")) ret.append('&');
+            Node next = x.getChildByFieldName("declarator").orElse(null);
+            if (next == null && x.getType().equals("reference_declarator")) next = x.getNamedChild(0).orElse(null);
+            x = next;
+        }
+        List<String> params = new ArrayList<>();
+        Optional<Node> list = fn.getChildByFieldName("parameters");
+        if (list.isPresent()) {
+            for (Node p : list.get().getNamedChildren()) {
+                switch (p.getType()) {
+                    case "parameter_declaration", "optional_parameter_declaration" -> params.add(paramType(p, st));
+                    case "variadic_parameter_declaration", "variadic_parameter" -> params.add("...");
+                    default -> { }
+                }
+            }
+        }
+        if (params.size() == 1 && params.getFirst().equals("void")) params.clear();
+        return new Signature(normalizeType(ret.toString()), List.copyOf(params));
+    }
+
+    /** A parameter's type as written, without its name or default value. */
+    private static String paramType(Node p, FileState st) {
+        int start = p.getStartByte() / 2;
+        int end = p.getEndByte() / 2;
+        Optional<Node> dflt = p.getChildByFieldName("default_value");
+        if (dflt.isPresent()) {
+            // cut at the '=' before the default value
+            int eq = st.text.lastIndexOf('=', dflt.get().getStartByte() / 2);
+            if (eq > start) end = eq;
+        }
+        String text = st.text.substring(start, end);
+        Node id = innermostName(p.getChildByFieldName("declarator").orElse(null));
+        if (id != null) {
+            int is = id.getStartByte() / 2 - start;
+            int ie = id.getEndByte() / 2 - start;
+            if (is >= 0 && ie <= text.length()) text = text.substring(0, is) + text.substring(ie);
+        }
+        return normalizeType(text);
+    }
+
+    private static Node innermostName(Node d) {
+        while (d != null) {
+            if (d.getType().equals("identifier")) return d;
+            Node next = d.getChildByFieldName("declarator").orElse(null);
+            if (next == null) {
+                for (Node c : d.getNamedChildren()) {
+                    if (c.getType().endsWith("declarator") || c.getType().equals("identifier")) {
+                        next = c;
+                        break;
+                    }
+                }
+            }
+            d = next;
+        }
+        return null;
+    }
+
+    /** Collapses whitespace, binds {@code *} and {@code &} to the type and drops {@code struct}/{@code class}. */
+    public static String normalizeType(String t) {
+        String s = t.replaceAll("/\\*.*?\\*/", " ").replaceAll("\\s+", " ").strip();
+        s = s.replaceAll(" ?([*&,]) ?", "$1");
+        s = s.replaceAll("^(struct|class) ", "");
+        return s;
     }
 
     /** {@code rec.U64(LANF_X, v)} and friends: record a payload field write or read. */

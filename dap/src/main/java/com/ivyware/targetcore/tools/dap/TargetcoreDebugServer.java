@@ -1,5 +1,6 @@
 package com.ivyware.targetcore.tools.dap;
 
+import com.ivyware.targetcore.tools.debug.AttachArgs;
 import com.ivyware.targetcore.tools.debug.BreakController;
 import com.ivyware.targetcore.tools.debug.BreakController.StopEvent;
 import com.ivyware.targetcore.tools.debug.BreakController.Var;
@@ -86,33 +87,8 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         DebugLink open(AttachArgs args, java.util.function.Consumer<String> log) throws IOException;
     }
 
-    /** The attach configuration (launch.json). */
-    public record AttachArgs(String host, int port, String address, String nodePublicKey, List<String> sourceRoots,
-                             String targetcoreDllDir, String stateDir) {
-        static AttachArgs of(Map<String, Object> m) {
-            List<String> roots = new ArrayList<>();
-            if (m.get("sourceRoots") instanceof List<?> l) l.forEach(o -> roots.add(String.valueOf(o)));
-            Object port = m.get("port");
-            return new AttachArgs(str(m, "host", "127.0.0.1"),
-                    port instanceof Number n ? n.intValue() : Integer.parseInt(String.valueOf(port)),
-                    str(m, "address", null), str(m, "nodePublicKey", null), roots,
-                    str(m, "targetcoreDllDir", TargetcoreDebugLink.DEFAULT_DLL_DIR.toString()),
-                    str(m, "stateDir", TargetcoreDebugLink.Config.defaultStateDir().toString()));
-        }
-
-        private static String str(Map<String, Object> m, String k, String def) {
-            Object v = m.get(k);
-            return v == null || String.valueOf(v).isBlank() ? def : String.valueOf(v);
-        }
-    }
-
     /** The real link: TargetCore over TCP. */
-    public static final LinkFactory TARGETCORE = (a, log) -> {
-        if (a.address() == null) throw new IOException("attach needs \"address\", the node's debug hub address");
-        if (a.nodePublicKey() == null) throw new IOException("attach needs \"nodePublicKey\", the node's debug.key.pub");
-        return TargetcoreDebugLink.connect(new TargetcoreDebugLink.Config(a.host(), a.port(), a.address(),
-                Path.of(a.nodePublicKey()), Path.of(a.targetcoreDllDir()), Path.of(a.stateDir())), log);
-    };
+    public static final LinkFactory TARGETCORE = (a, log) -> a.open(log);
 
     static final long REFRESH_MS = 2000;
 

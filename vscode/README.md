@@ -9,6 +9,20 @@ only on message IDs (`P2Pmsg_*`):
 - **Hover**: the wire literal, the comment, the payload struct or record fields (sent by the
   senders, read by the handlers), the handlers, and site counts.
 - **Go to Symbol in Workspace** (Ctrl+T): messages by name or wire literal, hubs by class name.
+- **Problems**: a map entry whose handler has the wrong signature (the entry macro's cast
+  compiles anyway), a `P2Pmsg_` ID in a map with no definition, one name defined twice with
+  different literals, two names in one project with the same literal; and, as information, an
+  ID that is sent but has no handler in the indexed sources.
+- **Completion** of message IDs after `P2Pmsg` or in a map entry's first argument.
+- **Rename** (F2) of a message ID: its definition and every use, test/ and examples/ folders
+  included. IDs with the same wire literal keep their names.
+- **Code lens** above each handler: `P2Pmsg_X: 3 senders, 2 handlers`; click for the sites.
+- **Live figures**: run **TargetCore: Attach Live Figures to a Node** (it uses your
+  "targetcore" launch configuration). Hover then adds how often each message was seen, when
+  last, its rate and the hubs that dispatched it with their queue depths; lenses add the count;
+  inlay hints after a send show the hubs the message reached (`→ AlexTest.Server`).
+  A node takes one adapter at a time: detach (**TargetCore: Detach Live Figures**) before
+  starting the debugger on it.
 
 **Debugger:** attach to a running node built with Targetcore's `P2P_DEBUG_HUB` flag.
 - *Observe (D1).* Pumps show as threads (with queue depth), and the debug console takes `tree`,
@@ -47,8 +61,8 @@ cd ..            # repository root
 gradlew.bat assemble
 cd vscode
 npm install
-npm run package  # compile, copy the jar into server/, produce targetcore-tools-0.2.0.vsix
-code --install-extension targetcore-tools-0.2.0.vsix
+npm run package  # compile, copy the jar into server/, produce targetcore-tools-0.3.0.vsix
+code --install-extension targetcore-tools-0.3.0.vsix
 ```
 
 ## Settings

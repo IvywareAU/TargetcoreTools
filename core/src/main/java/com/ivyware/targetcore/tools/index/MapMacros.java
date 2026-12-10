@@ -1,6 +1,7 @@
 package com.ivyware.targetcore.tools.index;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -102,6 +103,68 @@ public final class MapMacros {
         }
         con("ON_P2PeerOLD_ACCEPT", EntryKind.CON_LEGACY);
     }
+
+    /**
+     * The handler type an entry macro casts its member to: {@code P2P_MEMFN_CAST<R (P2PeerTarget::*)(params)>}
+     * in P2PmsgMaps.h. The cast is a static_cast (MSVC) or reinterpret_cast, so a handler with
+     * another signature still compiles; checking it is the index's job.
+     */
+    public record HandlerType(String returnType, List<String> params) {
+        public String text() {
+            return returnType + " (" + String.join(", ", params) + ")";
+        }
+    }
+
+    private static final Map<String, HandlerType> HANDLER_TYPES = new LinkedHashMap<>();
+
+    private static void handler(String returnType, String params, String... macros) {
+        List<String> p = params.isEmpty() ? List.of() : List.of(params.split(","));
+        for (String m : macros) {
+            if (!SPECS.containsKey(m) || HANDLER_TYPES.putIfAbsent(m, new HandlerType(returnType, p)) != null) {
+                throw new IllegalStateException("bad handler type entry " + m);
+            }
+        }
+    }
+
+    static {
+        String[] msg = {"ON_P2PeerMsg", "ON_P2PeerMsg_MAPCAST", "ON_P2PeerMsg_CATCH", "ON_P2PeerMsg_CATCH_CATCH",
+                "ON_P2PeerMsg_REFLECT", "ON_P2PeerMsg_REFLECT_CATCH", "ON_P2PeerMsg_ACK", "ON_P2PeerMsg_ACK_CATCH",
+                "ON_P2PeerMsg_TIMER", "ON_P2PeerMsg_TIMER_CATCH", "ON_P2PeerMsg_NOTIFY", "ON_P2PeerMsg_NOTIFY_CATCH",
+                "ON_P2PeerMsg_PEEK"};
+        handler("msgRESULT", "P2PeerMsg*", msg);
+        handler("msgRESULT", "P2PeerMsg*,P2PeerMsg**", "ON_P2PeerMsg_BCAST");
+        handler("msgRESULT", "WPARAM,LPARAM", "ON_P2PeerSys");
+        handler("sncRESULT", "WPARAM,LPARAM", "ON_P2PeerSnk");
+        handler("sncRESULT", "P3PmsgItem*,WPARAM,LPARAM", "ON_SncP2PmsgItem");
+        handler("sncRESULT", "P3PmsgNode*,WPARAM,LPARAM", "ON_SncP2PmsgNode");
+        handler("BOOL", "P2PeerCon*", "ON_P2PeerCon", "ON_P2PeerCon_STARTUP", "ON_P2PeerCon_CONNECT",
+                "ON_P2PeerCon_ACCEPT", "ON_P2PeerCon_REJECT", "ON_P2PeerCon_CLOSE", "ON_P2PeerCon_SHUTDOWN",
+                "ON_P2PeerCon_NOTIFY", "ON_P2PeerCon_IDLENOTIFY", "ON_P2PeerCon_LISTEN", "ON_P2PeerCon_MUTE",
+                "ON_P2PeerCon_TIMER", "ON_P2PeerCon_SERVICE", "ON_P2PeerCon_CLIENT", "ON_P2PeerSVR_STARTUP",
+                "ON_P2PeerSVR_ACCEPT", "ON_P2PeerSVR_CLOSE", "ON_P2PeerSVR_SHUTDOWN", "ON_P2PeerSVR_LISTEN",
+                "ON_P2PeerSVR_TIMER", "ON_P2PeerOLD_ACCEPT");
+        handler("BOOL", "P2PeerCon*,P2PeerMsg*", "ON_P2PeerCon_CYPHEREX");
+        handler("BOOL", "P2PeerCon*,P2PaddrSTR,const void*,P2Psize_t", "ON_P2PeerCon_LOGIN");
+        handler("BOOL", "P2PeerCon*,P2PaddrSTR,P2PaddrSTR,const void*,P2Psize_t", "ON_P2PeerCon_LOGINACK");
+        handler("BOOL", "P2PeerCon*,const void*,P2Psize_t", "ON_P2PeerCon_PKEYXCHANGE", "ON_P2PeerCon_PKEYXCHANGEACK");
+        for (Spec s : SPECS.values()) {
+            if (s.role() == Role.ENTRY && !HANDLER_TYPES.containsKey(s.name())) {
+                throw new IllegalStateException("no handler type for " + s.name());
+            }
+        }
+    }
+
+    /** The handler type of an entry macro. */
+    public static Optional<HandlerType> handlerType(String macro) {
+        return Optional.ofNullable(HANDLER_TYPES.get(macro));
+    }
+
+    /**
+     * Return types that are all {@code mapRESULT} ({@code typedef BOOL mapRESULT} in P2Peer.h;
+     * msgRESULT, sysRESULT, sncRESULT, evtRESULT in P2PeerTarget.h, conRESULT in P2PeerCon.h).
+     */
+    public static final java.util.Set<String> MAP_RESULT_TYPES = java.util.Set.of(
+            "BOOL", "mapRESULT", "msgRESULT", "sysRESULT", "sncRESULT", "evtRESULT", "conRESULT");
 
     public static Optional<Spec> lookup(String name) {
         return Optional.ofNullable(SPECS.get(name));

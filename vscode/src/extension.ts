@@ -1,4 +1,5 @@
 // Starts targetcore-tools.jar as a language server for C/C++ files. All logic lives in the jar.
+// The server registers its own commands (targetcore.live.*) through the language client.
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -71,8 +72,54 @@ class DebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
   }
 }
 
+// Code lenses ask for this with [uri, position, locations] in LSP form.
+async function showReferences(uri: string, position: { line: number; character: number },
+  locations: { uri: string; range: { start: { line: number; character: number }; end: { line: number; character: number } } }[]): Promise<void> {
+  const pos = (p: { line: number; character: number }) => new vscode.Position(p.line, p.character);
+  await vscode.commands.executeCommand('editor.action.showReferences', vscode.Uri.parse(uri), pos(position),
+    locations.map((l) => new vscode.Location(vscode.Uri.parse(l.uri), new vscode.Range(pos(l.range.start), pos(l.range.end)))));
+}
+
+// Live figures: the language server attaches to a node itself, with a launch.json
+// "targetcore" attach configuration. A node takes one adapter at a time, so not while debugging it.
+async function liveAttach(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  const all = vscode.workspace.getConfiguration('launch', folder?.uri).get<Record<string, unknown>[]>('configurations', []);
+  const configs = all.filter((c) => c['type'] === 'targetcore');
+  if (configs.length === 0) {
+    void vscode.window.showErrorMessage('TargetCore: add a "targetcore" attach configuration to launch.json first.');
+    return;
+  }
+  let chosen = configs[0];
+  if (configs.length > 1) {
+    const pick = await vscode.window.showQuickPick(configs.map((c) => String(c['name'])), { placeHolder: 'Node to attach to' });
+    if (!pick) {
+      return;
+    }
+    chosen = configs.find((c) => c['name'] === pick) ?? chosen;
+  }
+  const expand = (v: unknown): unknown =>
+    typeof v === 'string' ? v.replace(/\$\{workspaceFolder\}/g, folder?.uri.fsPath ?? '') : Array.isArray(v) ? v.map(expand) : v;
+  const args: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(chosen)) {
+    args[k] = expand(v);
+  }
+  try {
+    const result = await vscode.commands.executeCommand<string>('targetcore.live.attach', args);
+    void vscode.window.showInformationMessage(`TargetCore ${result}`);
+  } catch (e) {
+    void vscode.window.showErrorMessage(`TargetCore: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(
+    vscode.commands.registerCommand('targetcore.showReferences', showReferences),
+    vscode.commands.registerCommand('targetcoreTools.liveAttach', liveAttach),
+    vscode.commands.registerCommand('targetcoreTools.liveDetach', async () => {
+      const result = await vscode.commands.executeCommand<string>('targetcore.live.detach');
+      void vscode.window.showInformationMessage(`TargetCore live: ${result}`);
+    }),
     vscode.commands.registerCommand('targetcoreTools.restart', async () => {
       await client?.stop();
       client = undefined;

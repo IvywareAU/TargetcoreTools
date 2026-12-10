@@ -9,6 +9,7 @@ import com.ivyware.targetcore.tools.index.Model.MapDecl;
 import com.ivyware.targetcore.tools.index.Model.MapDef;
 import com.ivyware.targetcore.tools.index.Model.MapEntry;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
+import com.ivyware.targetcore.tools.index.Model.MethodDecl;
 import com.ivyware.targetcore.tools.index.Model.RecordAccess;
 import com.ivyware.targetcore.tools.index.Model.StructDef;
 import com.ivyware.targetcore.tools.index.Model.Warning;
@@ -57,6 +58,7 @@ public final class Index {
     private final Map<String, FieldConstDef> fieldConstsByName;
     private final List<FieldConstDef> fieldConsts;
     private final Map<Path, List<RecordAccess>> accessesByFile;
+    private final Map<String, List<MethodDecl>> methodsByName;
 
     /** Builds an index from per-file scans. {@code extraWarnings} are added to the scans' own. */
     public Index(List<Path> roots, List<FileScan> scans, List<Warning> extraWarnings) {
@@ -108,6 +110,7 @@ public final class Index {
         Map<String, List<StructDef>> sbn = new LinkedHashMap<>();
         Map<String, FieldConstDef> fc = new LinkedHashMap<>();
         Map<Path, List<RecordAccess>> abf = new LinkedHashMap<>();
+        Map<String, List<MethodDecl>> mbn = new LinkedHashMap<>();
         for (FileScan f : scans) {
             us.addAll(f.uses());
             if (!f.uses().isEmpty()) ubf.put(f.file(), f.uses());
@@ -116,6 +119,10 @@ public final class Index {
             for (FunctionDef fd : f.functions()) fbn.computeIfAbsent(fd.qualifiedName(), k -> new ArrayList<>()).add(fd);
             for (StructDef sd : f.structs()) sbn.computeIfAbsent(sd.name(), k -> new ArrayList<>()).add(sd);
             for (FieldConstDef c : f.fieldConsts()) fc.putIfAbsent(c.name(), c);
+            for (MethodDecl md : f.methods()) {
+                String q = md.className() == null ? md.name() : md.className() + "::" + md.name();
+                mbn.computeIfAbsent(q, k -> new ArrayList<>()).add(md);
+            }
         }
         this.uses = List.copyOf(us);
         this.usesByName = uses.stream().collect(Collectors.groupingBy(
@@ -129,6 +136,12 @@ public final class Index {
         this.fieldConstsByName = fc;
         this.fieldConsts = List.copyOf(fc.values());
         this.accessesByFile = abf;
+        this.methodsByName = mbn;
+    }
+
+    /** Declarations and definitions of {@code Class::name} (or a free function's name). */
+    public List<MethodDecl> methodsNamed(String qualifiedName) {
+        return methodsByName.getOrDefault(qualifiedName, List.of());
     }
 
     /** Non-definition occurrences of {@code P2Pmsg_} identifiers, all kinds. */

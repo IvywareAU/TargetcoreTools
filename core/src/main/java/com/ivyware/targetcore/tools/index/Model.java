@@ -78,6 +78,23 @@ public final class Model {
         }
     }
 
+    /**
+     * A function's signature as written: the return type and each parameter's type, with
+     * parameter names and default values dropped and whitespace removed ({@code P2PeerMsg*}).
+     */
+    public record Signature(String returnType, List<String> paramTypes) {
+        public String text() {
+            return returnType + " (" + String.join(", ", paramTypes) + ")";
+        }
+    }
+
+    /**
+     * A member or free function, declared or defined, with its signature. {@code className} is
+     * null for free functions.
+     */
+    public record MethodDecl(String className, String name, Signature signature, SourceLoc loc,
+                             boolean definition) {}
+
     /** A struct/class member: its declared type, name and trailing comment ("" if none). */
     public record StructField(String type, String name, String comment) {}
 
@@ -156,5 +173,5 @@ public final class Model {
                            List<MapDef> maps, List<MapDecl> decls, List<ClassDecl> classes,
                            List<Warning> warnings, List<IdUse> uses, List<FunctionDef> functions,
                            List<StructDef> structs, List<FieldConstDef> fieldConsts,
-                           List<RecordAccess> accesses) {}
+                           List<RecordAccess> accesses, List<MethodDecl> methods) {}
 }

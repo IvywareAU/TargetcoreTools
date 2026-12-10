@@ -1,8 +1,8 @@
 {
   "name": "targetcore-tools",
   "displayName": "TargetCore Tools",
-  "description": "Message-level tooling for TargetCore and Msgcore: go to a message's definition, find its handlers and senders, see its payload on hover, and attach to a running node to watch its pumps, queues and decoded traffic.",
-  "version": "0.2.0",
+  "description": "Message-level tooling for TargetCore and Msgcore: go to a message's definition, find its handlers and senders, see its payload on hover, get warnings, completion, rename and handler lenses, and attach to a running node to watch its pumps, queues and decoded traffic or to see live figures in the editor.",
+  "version": "0.3.0",
   "publisher": "ivyware",
   "license": "Apache-2.0",
   "private": true,
@@ -25,6 +25,14 @@
       {
         "command": "targetcoreTools.restart",
         "title": "TargetCore: Restart Language Server"
+      },
+      {
+        "command": "targetcoreTools.liveAttach",
+        "title": "TargetCore: Attach Live Figures to a Node"
+      },
+      {
+        "command": "targetcoreTools.liveDetach",
+        "title": "TargetCore: Detach Live Figures"
       }
     ],
     "configuration": {

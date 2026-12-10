@@ -1,21 +1,65 @@
 package com.ivyware.targetcore.tools.lsp;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.ivyware.targetcore.tools.debug.AttachArgs;
+import com.ivyware.targetcore.tools.debug.DebugLink;
+import com.ivyware.targetcore.tools.debug.DebugSession.DebugException;
+import com.ivyware.targetcore.tools.index.Index;
+import com.ivyware.targetcore.tools.live.LiveLink;
+import com.ivyware.targetcore.tools.live.LiveStats;
+import com.ivyware.targetcore.tools.query.Diagnostics;
+import com.ivyware.targetcore.tools.query.Diagnostics.Diagnostic;
+import com.ivyware.targetcore.tools.query.Editing;
 import com.ivyware.targetcore.tools.query.MessageInfo;
 import com.ivyware.targetcore.tools.query.MessageInfo.Reference;
 import com.ivyware.targetcore.tools.query.MessageInfo.Symbol;
 import com.ivyware.targetcore.tools.workspace.Workspace;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import org.eclipse.lsp4j.CodeLens;
+import org.eclipse.lsp4j.CodeLensOptions;
+import org.eclipse.lsp4j.CodeLensParams;
+import org.eclipse.lsp4j.Command;
+import org.eclipse.lsp4j.CompletionItem;
+import org.eclipse.lsp4j.CompletionItemKind;
+import org.eclipse.lsp4j.CompletionList;
+import org.eclipse.lsp4j.CompletionOptions;
+import org.eclipse.lsp4j.CompletionParams;
+import org.eclipse.lsp4j.DiagnosticSeverity;
+import org.eclipse.lsp4j.ExecuteCommandOptions;
+import org.eclipse.lsp4j.ExecuteCommandParams;
+import org.eclipse.lsp4j.InitializedParams;
+import org.eclipse.lsp4j.InlayHint;
+import org.eclipse.lsp4j.InlayHintParams;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.PrepareRenameDefaultBehavior;
+import org.eclipse.lsp4j.PrepareRenameParams;
+import org.eclipse.lsp4j.PrepareRenameResult;
+import org.eclipse.lsp4j.PublishDiagnosticsParams;
+import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.RenameOptions;
+import org.eclipse.lsp4j.RenameParams;
+import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.WorkspaceEdit;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.messages.Either3;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
 import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DidChangeConfigurationParams;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
@@ -51,24 +95,49 @@ import org.eclipse.lsp4j.services.TextDocumentService;
 import org.eclipse.lsp4j.services.WorkspaceService;
 
 /**
- * The TargetCore message language server: LSP plumbing over {@link Workspace} and
- * {@link MessageInfo}. It answers only on known message IDs and returns nothing elsewhere,
- * so it runs beside clangd without duplicate results.
+ * The TargetCore message language server: LSP plumbing over {@link Workspace}, {@link MessageInfo},
+ * {@link Diagnostics}, {@link Editing} and, when attached to a node, {@link LiveLink}. It answers
+ * only on known message IDs and returns nothing elsewhere, so it runs beside clangd without
+ * duplicate results.
  */
 public final class TargetcoreLanguageServer implements LanguageServer, LanguageClientAware {
     static final Duration INDEX_WAIT = Duration.ofSeconds(60);
     static final int SYMBOL_LIMIT = 500;
+    static final String SOURCE = "targetcore";
+    /** Server commands (workspace/executeCommand). */
+    public static final String LIVE_ATTACH = "targetcore.live.attach";
+    public static final String LIVE_DETACH = "targetcore.live.detach";
+    public static final String LIVE_STATUS = "targetcore.live.status";
+    /** A client-side command the code lenses invoke (the VS Code extension implements it). */
+    public static final String SHOW_REFERENCES = "targetcore.showReferences";
+
+    /** Opens the debug link for a live attach; tests pass a fake. */
+    @FunctionalInterface
+    public interface LinkOpener {
+        DebugLink open(AttachArgs args, Consumer<String> log) throws IOException;
+    }
 
     private final PrintStream log;
     private final IntConsumer exit;
     private volatile LanguageClient client;
     private volatile Workspace workspace;
     private volatile boolean shutdownRequested;
+    private final LinkOpener links;
+    private final CompletableFuture<Void> clientReady = new CompletableFuture<>();
+    /** Diagnostics last published, per file (index thread only). */
+    private final Map<Path, List<Diagnostic>> published = new HashMap<>();
+    private volatile LiveLink live;
+    private volatile long lastRefresh;
 
     /** @param exit called by the {@code exit} notification with the process exit code */
     public TargetcoreLanguageServer(PrintStream log, IntConsumer exit) {
+        this(log, exit, (a, l) -> a.open(l));
+    }
+
+    public TargetcoreLanguageServer(PrintStream log, IntConsumer exit, LinkOpener links) {
         this.log = log;
         this.exit = exit;
+        this.links = links;
     }
 
     @Override
@@ -86,6 +155,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         }
         roots.addAll(extraRoots(params.getInitializationOptions()));
         workspace = new Workspace(roots, false, this::info);
+        workspace.setIndexListener(index -> clientReady.thenRun(() -> publishDiagnostics(index)));
         workspace.start().exceptionally(e -> {
             info("indexing failed: " + e);
             return null;
@@ -97,6 +167,11 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         caps.setReferencesProvider(true);
         caps.setHoverProvider(true);
         caps.setWorkspaceSymbolProvider(true);
+        caps.setCompletionProvider(new CompletionOptions(false, List.of("_")));
+        caps.setRenameProvider(new RenameOptions(true));
+        caps.setCodeLensProvider(new CodeLensOptions(false));
+        caps.setInlayHintProvider(true);
+        caps.setExecuteCommandProvider(new ExecuteCommandOptions(List.of(LIVE_ATTACH, LIVE_DETACH, LIVE_STATUS)));
         return CompletableFuture.completedFuture(
                 new InitializeResult(caps, new ServerInfo("targetcore-lsp", "0.1.0")));
     }
@@ -112,8 +187,16 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     }
 
     @Override
+    public void initialized(InitializedParams params) {
+        clientReady.complete(null);
+    }
+
+    @Override
     public CompletableFuture<Object> shutdown() {
         shutdownRequested = true;
+        LiveLink l = live;
+        live = null;
+        if (l != null) l.close();
         if (workspace != null) workspace.close();
         return CompletableFuture.completedFuture(null);
     }
@@ -207,12 +290,247 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         @Override
         public CompletableFuture<Hover> hover(HoverParams p) {
             return CompletableFuture.supplyAsync(() -> at(p).map(a -> {
-                Hover h = new Hover(new MarkupContent(MarkupKind.MARKDOWN, a.info().hover(a.id())));
+                String text = a.info().hover(a.id());
+                LiveLink l = live;
+                if (l != null) text += new Editing(a.info()).liveHover(a.id(), l.stats(), nodeLabel(l));
+                Hover h = new Hover(new MarkupContent(MarkupKind.MARKDOWN, text));
                 h.setRange(Positions.range(a.occurrence().loc(), a.id()));
                 return h;
             }).orElse(null));
         }
+
+        @Override
+        public CompletableFuture<Either<List<CompletionItem>, CompletionList>> completion(CompletionParams p) {
+            return CompletableFuture.supplyAsync(() -> {
+                List<CompletionItem> out = new ArrayList<>();
+                Path file = Positions.path(p.getTextDocument().getUri());
+                Position pos = p.getPosition();
+                Optional<String> line = workspace.text(file).map(t -> lineOf(t, pos.getLine()));
+                if (line.isEmpty()) return Either.forLeft(out);
+                info().ifPresent(mi -> {
+                    for (Editing.Completion c : new Editing(mi).completions(line.get(), Positions.column(pos))) {
+                        CompletionItem item = new CompletionItem(c.id());
+                        item.setKind(CompletionItemKind.Constant);
+                        item.setDetail(c.detail());
+                        if (!c.documentation().isEmpty()) item.setDocumentation(c.documentation());
+                        item.setTextEdit(Either.forLeft(new TextEdit(new Range(
+                                new Position(pos.getLine(), c.replaceFromColumn() - 1), pos), c.id())));
+                        out.add(item);
+                    }
+                });
+                return Either.forLeft(out);
+            });
+        }
+
+        @Override
+        public CompletableFuture<Either3<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>> prepareRename(PrepareRenameParams p) {
+            return CompletableFuture.supplyAsync(() -> at(p)
+                    .map(a -> Either3.<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>forSecond(
+                            new PrepareRenameResult(Positions.range(a.occurrence().loc(), a.id()), a.id())))
+                    .orElse(null));
+        }
+
+        @Override
+        public CompletableFuture<WorkspaceEdit> rename(RenameParams p) {
+            return CompletableFuture.supplyAsync(() -> {
+                Optional<At> a = at(p);
+                if (a.isEmpty()) return null;
+                Editing.RenameResult r;
+                try {
+                    r = new Editing(a.get().info()).rename(a.get().id(), p.getNewName());
+                } catch (IllegalArgumentException e) {
+                    throw new ResponseErrorException(new ResponseError(ResponseErrorCode.InvalidParams, e.getMessage(), null));
+                }
+                Map<String, List<TextEdit>> changes = new LinkedHashMap<>();
+                r.edits().forEach((file, edits) -> changes.put(Positions.uri(file), edits.stream()
+                        .map(e -> new TextEdit(Positions.range(e.loc(), "x".repeat(e.length())), e.newText())).toList()));
+                if (!r.notes().isEmpty()) {
+                    LanguageClient c = client;
+                    if (c != null) c.showMessage(new MessageParams(MessageType.Info,
+                            "Rename " + a.get().id() + ": " + String.join("; ", r.notes())));
+                }
+                return new WorkspaceEdit(changes);
+            });
+        }
+
+        @Override
+        public CompletableFuture<List<? extends CodeLens>> codeLens(CodeLensParams p) {
+            return CompletableFuture.supplyAsync(() -> {
+                List<CodeLens> out = new ArrayList<>();
+                Path file = Positions.path(p.getTextDocument().getUri());
+                LiveLink l = live;
+                info().ifPresent(mi -> {
+                    for (Editing.Lens lens : new Editing(mi).lenses(file, l == null ? null : l.stats())) {
+                        Range range = Positions.range(lens.loc(), "");
+                        List<Location> refs = mi.references(lens.id(), false).stream()
+                                .map(r -> Positions.location(r.loc(), r.name())).toList();
+                        Command cmd = new Command(lens.title(), SHOW_REFERENCES,
+                                List.of(Positions.uri(file), range.getStart(), refs));
+                        out.add(new CodeLens(range, cmd, null));
+                    }
+                });
+                return out;
+            });
+        }
+
+        @Override
+        public CompletableFuture<List<InlayHint>> inlayHint(InlayHintParams p) {
+            return CompletableFuture.supplyAsync(() -> {
+                List<InlayHint> out = new ArrayList<>();
+                LiveLink l = live;
+                if (l == null) return out;
+                Path file = Positions.path(p.getTextDocument().getUri());
+                Range want = p.getRange();
+                info().ifPresent(mi -> {
+                    for (Editing.Hint h : new Editing(mi).sendHints(file, l.stats())) {
+                        int line = h.loc().line() - 1;
+                        if (want != null && (line < want.getStart().getLine() || line > want.getEnd().getLine())) continue;
+                        InlayHint hint = new InlayHint(new Position(line, h.loc().column() - 1), Either.forLeft(h.label()));
+                        hint.setPaddingLeft(true);
+                        hint.setTooltip("Hubs the attached node dispatched this message at");
+                        out.add(hint);
+                    }
+                });
+                return out;
+            });
+        }
     };
+
+    private static String lineOf(String text, int line0) {
+        int start = 0;
+        for (int i = 0; i < line0; i++) {
+            int nl = text.indexOf('\n', start);
+            if (nl < 0) return "";
+            start = nl + 1;
+        }
+        int end = text.indexOf('\n', start);
+        String l = end < 0 ? text.substring(start) : text.substring(start, end);
+        return l.endsWith("\r") ? l.substring(0, l.length() - 1) : l;
+    }
+
+    // ---- diagnostics -----------------------------------------------------------------------
+
+    /**
+     * Publishes the files whose diagnostics changed since the last snapshot. Runs on the index
+     * thread, or once on the thread that delivers {@code initialized}.
+     */
+    private synchronized void publishDiagnostics(Index index) {
+        LanguageClient c = client;
+        if (c == null) return;
+        Map<Path, List<Diagnostic>> now = Diagnostics.byFile(index);
+        Map<Path, List<Diagnostic>> changed = new LinkedHashMap<>();
+        now.forEach((f, d) -> {
+            if (!d.equals(published.getOrDefault(f, List.of()))) changed.put(f, d);
+        });
+        for (Path f : List.copyOf(published.keySet())) {
+            if (!now.containsKey(f)) changed.put(f, List.of());
+        }
+        changed.forEach((f, d) -> {
+            if (d.isEmpty()) published.remove(f);
+            else published.put(f, d);
+            c.publishDiagnostics(new PublishDiagnosticsParams(Positions.uri(f), d.stream().map(TargetcoreLanguageServer::toLsp).toList()));
+        });
+    }
+
+    static org.eclipse.lsp4j.Diagnostic toLsp(Diagnostic d) {
+        var out = new org.eclipse.lsp4j.Diagnostic(Positions.range(d.loc(), "x".repeat(d.length())), d.message(),
+                switch (d.severity()) {
+                    case ERROR -> DiagnosticSeverity.Error;
+                    case WARNING -> DiagnosticSeverity.Warning;
+                    case INFORMATION -> DiagnosticSeverity.Information;
+                }, SOURCE);
+        out.setCode(d.code());
+        return out;
+    }
+
+    // ---- live link (L3) --------------------------------------------------------------------
+
+    private static String nodeLabel(LiveLink l) {
+        String exe = l.hello().exe();
+        int slash = Math.max(exe.lastIndexOf('\\'), exe.lastIndexOf('/'));
+        return exe.substring(slash + 1) + ", pid " + l.hello().pid();
+    }
+
+    private Object executeCommand(ExecuteCommandParams p) {
+        switch (p.getCommand()) {
+            case LIVE_ATTACH -> {
+                if (live != null && !live.isClosed()) return "already attached to " + nodeLabel(live);
+                Map<String, Object> raw = new HashMap<>();
+                if (p.getArguments() != null && !p.getArguments().isEmpty()) {
+                    Object a = p.getArguments().getFirst();
+                    if (a instanceof JsonObject o) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> m = new Gson().fromJson(o, Map.class);
+                        raw.putAll(m);
+                    } else if (a instanceof Map<?, ?> m) {
+                        m.forEach((k, v) -> raw.put(String.valueOf(k), v));
+                    }
+                }
+                try {
+                    AttachArgs args = AttachArgs.of(raw);
+                    Index index = workspace.index(INDEX_WAIT);
+                    LiveLink l = LiveLink.attach(links.open(args, this::info), index, new LiveStats(), this::info);
+                    l.setOnChange(this::refreshLive);
+                    l.setOnLost(() -> {
+                        live = null;
+                        refreshLive(true);
+                        LanguageClient c = client;
+                        if (c != null) c.showMessage(new MessageParams(MessageType.Warning, "TargetCore live link lost"));
+                    });
+                    live = l;
+                    String msg = "live: attached to " + nodeLabel(l) + " (" + args.host() + ":" + args.port() + ")";
+                    info(msg);
+                    refreshLive(true);
+                    return msg;
+                } catch (IOException | DebugException | IllegalArgumentException | TimeoutException e) {
+                    throw new ResponseErrorException(new ResponseError(ResponseErrorCode.RequestFailed,
+                            "live attach failed: " + e.getMessage(), null));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new ResponseErrorException(new ResponseError(ResponseErrorCode.RequestFailed, "interrupted", null));
+                }
+            }
+            case LIVE_DETACH -> {
+                LiveLink l = live;
+                live = null;
+                if (l == null) return "not attached";
+                l.close();
+                refreshLive(true);
+                info("live: detached from " + nodeLabel(l));
+                return "detached from " + nodeLabel(l);
+            }
+            case LIVE_STATUS -> {
+                LiveLink l = live;
+                return l == null ? "not attached" : "attached to " + nodeLabel(l);
+            }
+            default -> throw new ResponseErrorException(new ResponseError(ResponseErrorCode.InvalidParams,
+                    "unknown command " + p.getCommand(), null));
+        }
+    }
+
+    /** Asks the client to re-pull lenses and inlay hints, at most once a second. */
+    private void refreshLive() {
+        refreshLive(false);
+    }
+
+    private void refreshLive(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastRefresh < 1000) return;
+        lastRefresh = now;
+        LanguageClient c = client;
+        if (c == null) return;
+        try {
+            c.refreshCodeLenses();
+            c.refreshInlayHints();
+        } catch (RuntimeException e) {
+            // the client may not support refresh; it re-pulls on the next edit
+        }
+    }
+
+    /** For tests: the live link, if attached. */
+    public LiveLink live() {
+        return live;
+    }
 
     private final WorkspaceService workspaceService = new WorkspaceService() {
         @Override
@@ -230,6 +548,11 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                 });
                 return Either.forRight(out);
             });
+        }
+
+        @Override
+        public CompletableFuture<Object> executeCommand(ExecuteCommandParams p) {
+            return CompletableFuture.supplyAsync(() -> TargetcoreLanguageServer.this.executeCommand(p));
         }
 
         @Override
