@@ -8,3 +8,8 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)
 }
+
+// gradlew :dap:test -Dtargetcore.debug.trace=true prints the debug link's traffic.
+tasks.test {
+    systemProperty("targetcore.debug.trace", providers.systemProperty("targetcore.debug.trace").getOrElse("false"))
+}

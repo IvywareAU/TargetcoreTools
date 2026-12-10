@@ -109,8 +109,9 @@ class TargetcoreLinkSmokeTest {
             node.clearSink();
             node.close();
         }
-        assertEquals(List.of("DbgHello", "DbgTree", "DbgPumps", "DbgWatch", "DbgWatch", "DbgBye"), nodeSaw,
-                "detach turns watching off and says bye");
+        // The first DbgHello is connect()'s: the link counts as up only once the node answers.
+        assertEquals(List.of("DbgHello", "DbgHello", "DbgTree", "DbgPumps", "DbgWatch", "DbgWatch", "DbgBye"), nodeSaw,
+                "connect waits for an answer; detach turns watching off and says bye");
         assertTrue(log.getFirst().contains("dialing " + NODE));
     }
 

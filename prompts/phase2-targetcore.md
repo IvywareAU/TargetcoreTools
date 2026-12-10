@@ -29,7 +29,8 @@ Work on a new branch `debug-hub-v0`. Plan first, then build. Toolchain: Visual S
      `TargetcoreTools.Debugger` on `P2P_DEBUG_HUB_BIND:P2P_DEBUG_HUB_PORT`, identity
      `debug.key`, allow-list `allow.txt`, `RequireAuth` on.
    - Requests and replies per spec §2: `DbgHello`, `DbgTree`, `DbgPumps`, `DbgWatch`, `DbgBye`,
-     replies as `P2Pmsg_DbgReply` with `re`/`more`/`end`, payload ≤ 60000 bytes per message.
+     replies as `P2Pmsg_DbgReply` with `re`/`more`/`end`, payload ≤ 30000 bytes per message
+     (the wire frame limit is `MAX_P2Psize` = 32768).
    - Snapshots: reuse the P2PeerExplorer queries (`QueryP2PmsgExp_Hub/_Pmp/_Con`,
      `P2Pwin32.cpp` around 2166-2460) and `GetP2PmsgCount` / `GetP2PmsgHubQueCount`; the hub
      tree as in the C++23 agent's `describe()` (`_NextStep\C++23\libtargetcore\src\attach.cpp`
@@ -47,7 +48,8 @@ Work on a new branch `debug-hub-v0`. Plan first, then build. Toolchain: Visual S
    - Skip messages to or from the debug hub itself.
    Hooks copy a bounded snapshot; they never block, lock, allocate unboundedly, or post.
 
-4. **Tests in Targetcore** (alongside the existing ones, built with the flag):
+4. **Tests** in the sibling MscsUnitTests repo, where Targetcore's ctest suite lives, on its own
+   `debug-hub-v0` branch, registered only when Targetcore is configured with the flag:
    - An in-process test: start a node hub and the debug hub (env vars set by the test), a client
      hub `TargetcoreTools.Debugger` with its own key on the allow-list, connect, then
      `DbgHello` (check `hello`/`cap`), `DbgTree` (the node hub is listed), `DbgPumps` (a `pump`

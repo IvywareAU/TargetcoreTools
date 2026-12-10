@@ -69,8 +69,9 @@ reply's final part (one outstanding request).
 ### Replies
 
 `re <request> <part>` opens every reply message; `<part>` counts from 1. A reply that does not
-fit one message (payload limit 60000 bytes, below the 65535-byte message heap) is split at
-record boundaries: every part but the last ends with a `more` record, the last with `end`.
+fit one message (payload limit 30000 bytes: Targetcore's wire frame is capped at
+`MAX_P2Psize` = 32768, envelope included) is split at record boundaries: every part but the last
+ends with a `more` record, the last with `end`. Adapters must not assume any part size.
 
 **DbgHello**
 ```
@@ -110,7 +111,9 @@ end
 ```
 
 **DbgBye**: reply `re DbgBye 1`, `bye`, `end`; then the node stops watching for this adapter
-and closes the link. A link that closes without `DbgBye` has the same effect.
+and closes the link. A link that closes without `DbgBye` has the same effect. The close must
+apply to that link only: an adapter that attaches again straight after `bye` (a debugger
+restart) must not lose its new link.
 
 **Errors**: a request the node does not serve gets `re <request> 1`, `error <code> <text>`,
 `end`. Codes: `unknown`, `busy`, `toolarge`, `internal`.
@@ -118,7 +121,7 @@ and closes the link. A link that closes without `DbgBye` has the same effect.
 ### Traffic
 
 While watching, the node pushes `P2Pmsg_DbgTraffic` messages, each a batch of records (at most
-60000 bytes, at most every 50 ms):
+30000 bytes, at most every 50 ms; the v0 node drains every 20 ms):
 ```
 msg      <seq>  <hub>  <action>  <src>  <dst>  <topic>  <fields>  <note>
 dropped  <count>
@@ -171,3 +174,16 @@ an unknown request answers `error unknown`.
 | `msg seq hub action src dst topic payload note` | same fields; `payload` carries decoded `fields` |
 | `bye` | `DbgBye` |
 | — | `DbgPumps` (new) |
+
+## 6. The v0 implementation
+
+Targetcore branch `debug-hub-v0` (commit `ce50f05`), with tests in MscsUnitTests
+(`p2p_debughub`, `p2p_debughub_refuse`, commit `b318df8`). Its delivery note,
+[debug-hub-v0-targetcore-note.md](debug-hub-v0-targetcore-note.md), records how it settles what
+this spec leaves open, and these choices are part of v0:
+
+- an inline dispatch is reported once, as `inline`;
+- `dispatched` is always 0;
+- the definitions of root, `hops`, `link`, `class` and `name`;
+- the `fields` rendering of nested items, lists, vects and `@data` / `@raw` / `@trunc`;
+- messages above 4 KB are reported as `@trunc:blob=<size> bytes`, not decoded.

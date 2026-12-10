@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -169,14 +171,22 @@ public final class TargetcoreDebugLink extends AbstractDebugLink {
             }
             log.accept("dialing " + c.nodeAddress() + " at " + c.host() + ":" + c.port() + " as " + ADAPTER_ADDRESS
                     + " (fingerprint " + me.fingerprint() + ")");
+            String noLink = "no authenticated link to " + c.nodeAddress() + " at " + c.host() + ":" + c.port()
+                    + " after " + CONNECT_TIMEOUT.toSeconds() + " s. Is the node running with P2P_DEBUG_HUB_PORT="
+                    + c.port() + ", and does its allow.txt contain:\n  " + me.allowLine();
             long deadline = System.nanoTime() + CONNECT_TIMEOUT.toNanos();
             while (!hub.connectionExistsUtf8(c.nodeAddress())) {
-                if (System.nanoTime() > deadline) {
-                    throw new IOException("no authenticated link to " + c.nodeAddress() + " at " + c.host() + ":"
-                            + c.port() + " after " + CONNECT_TIMEOUT.toSeconds() + " s. Is the node running with "
-                            + "P2P_DEBUG_HUB_PORT=" + c.port() + ", and does its allow.txt contain:\n  " + me.allowLine());
-                }
+                if (System.nanoTime() > deadline) throw new IOException(noLink);
                 Thread.sleep(50);
+            }
+            // connectionExists means the connection object exists, not that it logged in: with nothing
+            // listening it is true while the client retries. The link is up once the node answers.
+            long left = Math.max(1, (deadline - System.nanoTime()) / 1_000_000);
+            try {
+                created.request(DebugModel.HELLO, "", Duration.ofMillis(left)).get();
+            } catch (ExecutionException e) {
+                throw new IOException(e.getCause() instanceof TimeoutException ? noLink
+                        : "the node's debug hub did not answer DbgHello: " + e.getCause().getMessage());
             }
             ok = true;
             return link;

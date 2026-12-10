@@ -28,7 +28,7 @@ import java.util.function.Consumer;
  * source index, so the editor can show the macro name and jump to it.
  */
 public final class DebugSession implements AutoCloseable {
-    public static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+    public static final Duration REQUEST_TIMEOUT = DebugLink.REQUEST_TIMEOUT;
 
     /** One traffic record, with the definition of its topic when the index knows it. */
     public record TrafficEvent(Traffic traffic, Optional<MessageIdDef> definition) {
@@ -157,7 +157,9 @@ public final class DebugSession implements AutoCloseable {
 
     private List<Record> call(String request, String payload) throws DebugException {
         try {
-            List<Record> reply = link.request(request, payload).get(REQUEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            // The link times the request out itself (and forgets it); the extra second is a backstop.
+            List<Record> reply = link.request(request, payload)
+                    .get(REQUEST_TIMEOUT.toMillis() + 1000, TimeUnit.MILLISECONDS);
             List<String> errors = new ArrayList<>();
             reply.stream().map(DebugModel.Error::of).flatMap(Optional::stream)
                     .forEach(e -> errors.add(e.code() + ": " + e.text()));
@@ -167,6 +169,9 @@ public final class DebugSession implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new DebugException(request + " interrupted");
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                throw new DebugException(request + ": no reply in " + REQUEST_TIMEOUT.toSeconds() + " s");
+            }
             throw new DebugException(request + " failed: " + e.getCause().getMessage());
         } catch (TimeoutException e) {
             throw new DebugException(request + ": no reply in " + REQUEST_TIMEOUT.toSeconds() + " s");
