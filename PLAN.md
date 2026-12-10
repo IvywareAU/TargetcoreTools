@@ -92,7 +92,7 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | Phase | Weeks | Work | Gate | Status |
 | --- | --- | --- | --- | --- |
 | 0. Foundations | 2 | Tree-sitter index of P2PeerMsg_MAP tables and P2Pmsg_ vocabulary headers (debug-hub message set v0 moved to Phase 2) | The index finds all 158 map entries in DspChain, P2PeerWeb and P2PeerLan | Done (10 Dec 2026) |
-| 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Automated gate passed (11 Dec 2026); awaiting daily use |
+| 1. LSP navigation (L1) | 3 | Definition, references, hover and symbol search; first VS Code extension | Used daily on TargetCore and Msgcore without wrong references | Done (11 Dec 2026) |
 | 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Not started |
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Not started |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Not started |
