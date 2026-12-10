@@ -4,6 +4,9 @@ For a session in `C:\_Dev\_ClaudeCode\MSCS\Targetcore`, on the existing `debug-h
 (and MscsUnitTests on its `debug-hub-v0` branch). Plan first, then build. Commit on those
 branches; do not push or merge.
 
+**Done 11 Dec 2026 from the TargetcoreTools session:** Targetcore 6f368c4 and MscsUnitTests
+4b8ca24 on their `debug-hub-v0` branches, not pushed.
+
 ## What happens
 
 Found by TargetcoreTools' Phase 2 gate (`dap/src/test/…/DapAttachGateTest`). The gate runs

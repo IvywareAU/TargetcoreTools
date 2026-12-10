@@ -36,7 +36,8 @@ not change `debug-hub-v0.md`. Every point below that touches the spec is for thi
   - `DbgBye` returns `bye` and the node closes the link.
   - The node hub keeps working after detach.
 
-**`p2p_debughub_refuse`** (port 7861) passed:
+**`p2p_debughub_refuse`** (port 7861, moved to 7865 with fix 1: 7861-7864 are
+`perf_fanout_chain`'s) passed:
 - An adapter key that is not on `allow.txt` is refused at the auth gate ("signature does not
   verify") and gets no answer to `DbgHello`.
 - With `P2P_DEBUG_HUB_PORT` unset there is no debug hub and nothing listens.
@@ -124,6 +125,13 @@ not change `debug-hub-v0.md`. Every point below that touches the spec is for thi
       attached. No test covers the second-adapter case.
     - After `DbgBye`, the node closes the adapter's connection by its ID 200 ms after the reply.
       Closing by address would also close the listener.
+    - **Fix 1 (11 Dec 2026, from the TargetcoreTools session).** If the adapter left first and
+      another attached inside those 200 ms, the pending close hit the new link, because the
+      accepted connection can carry the same ID. The node took that as a detach and stopped
+      watching. The fix: a new login, or the old connection closing, cancels the pending close.
+      `p2p_debughub` gained a reattach phase that reattaches 15 ms after `bye`; it failed before
+      the fix (20 of 120 messages, then the link closed) and passes after it (120 of 120). The
+      rebuilt flagged `Targetcore.dll` has MD5 `7b038396d6c3cb30efdde1fc8d3f1d57`.
 11. **Activation.**
     - `StartupP2Pmsg` holds the hub-registry lock until it returns, so the debug hub starts right
       after that body.

@@ -72,7 +72,7 @@ which file differs. Do not change the expected value to make a test pass.
 Out of scope for v1: the C++23 line (e.g. C:\_Dev\_ClaudeCode\_MSCS_UseCases\Calculator). It has
 no maps; hubs compare topic strings inside handle().
 
-## Related code to read before Phase 2 (do not modify from this repo)
+## Related code to read before Phase 2 (modify only as the Rules section allows)
 
 - TargetCore sources: C:\_Dev\_ClaudeCode\MSCS\Targetcore (P2PeerHub.h, P2PeerMsg.h, P2PmsgMaps.h).
 - The C++23 attach agent, `targetcore::attach::agent`: it already serves a hub tree and a per-hop
@@ -90,6 +90,9 @@ no maps; hubs compare topic strings inside handle().
 - Finish every task by running the tests and showing the output. Never report a test as passing
   without running it.
 - When a phase's gate passes, set its Status in PLAN.md's Milestones table to "Done (date)".
-- Changes to TargetCore (Phase 2's debug hub) happen in the Targetcore repo, on a branch, in a
-  separate session. With the build flag off, release builds must be unaffected.
+- Changes to TargetCore (Phase 2's debug hub) happen in the Targetcore repo (and its tests in
+  MscsUnitTests), on a branch, never merged or pushed from here. They may be made from this
+  session (relaxed 11 Dec 2026; it used to require a separate session). Follow those repos' own
+  CLAUDE.md, build with VS 2026 only, and run their flagged and unflagged test suites. With the
+  build flag off, release builds must be unaffected.
 - Keep lsp/ and dap/ thin: if a front end needs logic, it belongs in core/.
