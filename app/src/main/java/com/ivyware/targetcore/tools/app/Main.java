@@ -1,0 +1,34 @@
+package com.ivyware.targetcore.tools.app;
+
+import com.ivyware.targetcore.tools.dap.DapMain;
+import com.ivyware.targetcore.tools.index.IndexCommand;
+import com.ivyware.targetcore.tools.lsp.LspMain;
+import java.util.Arrays;
+import java.util.List;
+
+/** {@code java -jar targetcore-tools.jar lsp | dap | index <folder>... [--all]} */
+public final class Main {
+    private Main() {}
+
+    public static void main(String[] argv) {
+        System.exit(run(argv));
+    }
+
+    static int run(String[] argv) {
+        if (argv.length == 0) {
+            return usage();
+        }
+        List<String> rest = Arrays.asList(argv).subList(1, argv.length);
+        return switch (argv[0]) {
+            case "lsp" -> LspMain.run(rest, System.err);
+            case "dap" -> DapMain.run(rest, System.err);
+            case "index" -> IndexCommand.run(rest, System.out, System.err);
+            default -> usage();
+        };
+    }
+
+    private static int usage() {
+        System.err.println("usage: targetcore-tools lsp | dap | index <folder>... [--all]");
+        return 2;
+    }
+}

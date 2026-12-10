@@ -54,10 +54,15 @@ Facts about how the maps are written (checked on 10 Dec 2026):
 | --- | --- | --- | --- | --- |
 | DspChain | C:\_Dev\_ClaudeCode\MSCS\DspChain | 3 | 8 | 10 (DspMsg.h) |
 | P2PeerWeb | C:\_Dev\_ClaudeCode\MSCS\P2PeerWeb | 13 | 45 (44 ON_P2PeerMsg + 1 _CATCH) | 26 (WebMsg.h) |
-| P2PeerLan | C:\_Dev\_ClaudeCode\_MSCS_UseCases\P2PeerLan | 16 | 102 | 53 (LanMsg.h) |
-| Total | | 32 | 155 | |
+| P2PeerLan | C:\_Dev\_ClaudeCode\_MSCS_UseCases\P2PeerLan | 17 | 105 | 53 (LanMsg.h) |
+| Total | | 33 | 158 | |
 
 Distinct IDs used in maps: DspChain 7, P2PeerWeb 25, P2PeerLan 54.
+Counts cover each project's own sources: test/, examples/ and build-output folders are excluded
+(P2PeerWeb\test has 2 more maps, P2PeerLan\examples\LanJoinSample 2 more maps and 2 IDs).
+P2PeerLan was corrected from 16/102 to 17/105 on 10 Dec 2026: all 13 map files are in both
+P2PeerLan(2026).vcxproj and CMakeLists.txt, no map sits inside an #if, and the first count had
+missed one 3-entry map (LanWebClient.cpp:173 or LanWebHub.cpp:462).
 A corpus test must assert every number in this table. If a number disagrees, stop and report
 which file differs. Do not change the expected value to make a test pass.
 
