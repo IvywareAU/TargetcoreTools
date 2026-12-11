@@ -183,7 +183,7 @@ Green 5 times (1.4 s each: the calculator is quick), including once after the fi
 | gate calculator's own ctest | 4/4 |
 | TargetcoreTools `gradlew test` (with the other session's core/ changes) | 124 tests, 0 failed, 1 skipped (webd VM gate). Run with `--max-workers=1`: in parallel, the legacy gates and the lsp live gate both start AlexTest on 7777/7790 and collide |
 
-**Owed:** (1 and 3 done after N2/N3, see "Owed items after A3") `follow`/the hop stack still show only the origin for a graph `send` (A2's "0 hop(s)"; in
+**Owed:** (1, 2 and 3 done after N2/N3; 2 found a release-build break, fix uncommitted; see "Owed items after A3") `follow`/the hop stack still show only the origin for a graph `send` (A2's "0 hop(s)"; in
 core/debug, the other session's files this phase); the other Linux legs and a TSan run of the hold paths;
 the VS Installer repair.
 
@@ -296,6 +296,26 @@ incidental); LspLiveCpp23GateTest (the other session's) asserts "Seen 5" at calc
 callbacks, and they run from send()/feed() after the subclass has opened its stream. Suppressed on
 that constructor, with the reason. All modules compile without it; the two `[restricted]` FFM
 warnings left are CalcShell's (test fixture; native access is enabled for tests).
+
+**2. The other Linux presets, and TSan on the hold paths.** VM, `~/claude-matrix/a4` (_NextStep
+`container-check` 406588ad), script `owed2.sh`: each preset with `-DMSCS_ATTACH_HOLD=ON
+-DMSCS_ATTACH_WRITE=ON`, -j 2, logs `owed2-<preset>.log`.
+- linux-gcc-asan 143/143; linux-clang-debug 143/143.
+- linux-gcc-tsan 139/143, no ThreadSanitizer report; `targetcore.attach` passed, then 20/20 more
+  times alone. The four failures are outside attach: `web.e2e` (Timeout) and `web.h3_gate` q5b,
+  the known TSan-load flakes (_NextStep DhtPlan_progress.md, dht2/Z3); `fuzz.chunk` hit my
+  `--timeout 600` with other sessions loading the VM (load 7.6 on 4 cores); `web.acme_hub`
+  `a_site_removed_while_its_order_is_in_flight…` line 1113, `withdrawals() >= 1` read right after
+  the map's `live()` reached 0 (a test-order race in tools/web, kin to the one PROGRESS.md fixed;
+  not ours to fix from here). Not rerun alone: the TSan build was removed after its log.
+- linux-gcc-release **did not build**: GCC 15 `-Werror=null-dereference` at -O2 in
+  `agent::impl::reap()` (attach.cpp:1532, `gone.assign(it, clients.end())` of
+  `shared_ptr<client>`), a false positive inside shared_ptr's operator=. It fails with the flags
+  OFF too; master 18457cef compiles the same file clean, so A2 (4432deaa) brought it in and no
+  release leg had run since. Fix (in the `C++23-attach` worktree, **not committed**): move the
+  finished clients out one by one (`push_back(std::move(*it)); it = clients.erase(it)`).
+  With it: attach.cpp.o builds ON and OFF; the release leg (ON) 143/143 (`owed2-rel2.log`);
+  Windows `windows-msvc-debug` and `windows-msvc-debug-hold` 118/118 each.
 
 TargetcoreTools `gradlew test --continue --rerun-tasks` (serial): 139 tests, 0 failed, 1 skipped
 (DapKgnAttach2GateTest's VM leg); DapHoldGateTest, DapPipeGateTest, LspLiveCpp23GateTest pass.
