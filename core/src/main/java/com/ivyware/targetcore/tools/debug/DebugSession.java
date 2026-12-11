@@ -77,9 +77,12 @@ public final class DebugSession implements AutoCloseable {
         List<Record> reply = call(DebugModel.HELLO, "");
         hello = reply.stream().map(Hello::of).flatMap(Optional::stream).findFirst()
                 .orElseThrow(() -> new DebugException("no hello in reply: " + reply));
-        if (!hello.protocol().equals(DebugModel.PROTOCOL) || !DebugModel.VERSIONS.contains(hello.version())) {
+        // Version 1 is the C++23 attach agent's own; a legacy debug hub must speak version 2, the
+        // grammar this adapter reads its pumps, holds and stops in.
+        Set<Integer> versions = link.isCpp23() ? DebugModel.VERSIONS : Set.of(DebugModel.VERSION);
+        if (!hello.protocol().equals(DebugModel.PROTOCOL) || !versions.contains(hello.version())) {
             throw new DebugException("node speaks " + hello.protocol() + " " + hello.version()
-                    + ", this adapter speaks " + DebugModel.PROTOCOL + " " + DebugModel.VERSIONS);
+                    + ", this adapter speaks " + DebugModel.PROTOCOL + " " + versions);
         }
         caps = DebugModel.caps(reply);
         return hello;

@@ -198,6 +198,11 @@ class KgnAttachTest {
 
         @Override
         protected void closeTransport() { }
+
+        @Override
+        public boolean isCpp23() {
+            return true; // a C++23 program's agent, as KgnAttachLink says
+        }
     }
 
     static final List<String> TREE = List.of(
@@ -338,6 +343,51 @@ class KgnAttachTest {
     static final String ALL_CAPS = "tree\tpumps\twatch\tdecode\timage\tbreak\tstep\tedit\tinject";
 
     @Test
+    void aHubWithoutAUidNeverTakesTheUidOfAHubLaterInTheTree() {
+        // The first hub has no uid; the third has the uid a made-up ID would start from.
+        var t = new DebugModel.Tree(List.of(
+                new DebugModel.Node(0, "calc", "calc", "", 0),
+                new DebugModel.Node(7, "calc.a", "a", "", 1),
+                new DebugModel.Node(1_000_001, "calc.b", "b", "", 1),
+                new DebugModel.Node(7, "calc.c", "c", "", 1)), List.of());
+        List<Integer> ids = DebugConsole.threads(t).stream().map(ThreadInfo::id).toList();
+        assertEquals(1_000_001, ids.get(2), "calc.b keeps its uid: its stop records name it");
+        assertEquals(7, ids.get(1));
+        assertEquals(4, new java.util.HashSet<>(ids).size(), "all distinct: " + ids);
+    }
+
+    @Test
+    void aLateAnswerToAnAbandonedRequestIsNotTakenForTheNextOnes() {
+        Sink s = v2(ALL_CAPS);
+        s.v1.request(DebugModel.TREE, "");
+        s.v1.abandon(); // the link timed it out
+        s.v1.request(DebugModel.WATCH, "1");
+        s.v1.onLine("node\t1\tcalc\tcalc\tcalc::router_hub\t0"); // the tree's answer, late
+        s.v1.onLine(STOP);                                          // a push still gets through
+        s.v1.onLine("error\tinternal\ttree failed");             // ...and its final line
+        assertEquals(1, s.out.size(), s.out.toString());
+        assertTrue(s.out.getFirst().startsWith("DbgStop "), s.out.toString());
+        s.v1.onLine("watching\t1");
+        assertEquals("DbgReply [re\tDbgWatch\t1, watching\t1, end]", s.out.getLast());
+    }
+
+    @Test
+    void anAbandonedInjectSendsNoMoreLines() {
+        Sink s = v2(ALL_CAPS);
+        s.v1.request(DebugModel.INJECT, Records.format(List.of(
+                Records.record("inject", "calc.alu", "key", "1"), Records.record("inject", "calc.alu", "key", "2"),
+                Records.record("inject", "calc.alu", "key", "3"))));
+        assertEquals(1, s.lines.size(), s.lines.toString());
+        s.v1.abandon();
+        s.v1.onLine("injected\t1"); // late: the first line's answer
+        assertEquals(1, s.lines.size(), "lines 2 and 3 are not sent after the request failed: " + s.lines);
+        assertEquals(List.of(), s.out);
+        s.v1.request(DebugModel.HELD, "");
+        s.v1.onLine("end");
+        assertEquals("DbgReply [re\tDbgHeld\t1, end]", s.out.getLast());
+    }
+
+    @Test
     void breakPauseStopHeldStepAndEditTranslateToTheAgentsLines() {
         Sink s = v2(ALL_CAPS);
         s.v1.request(DebugModel.BREAK, Records.format(List.of(Records.record("bp", "key"), Records.record("bp", "display"))));
@@ -431,7 +481,11 @@ class KgnAttachTest {
 
     @Test
     void aSessionOverKgnAttachIsCpp23AndSendsUtf8ForAQuotedBlob() throws Exception {
-        assertTrue(!new ScriptedLink(TREE).isCpp23(), "a link that is not a kgn-attach link is legacy");
+        AbstractDebugLink plain = new AbstractDebugLink() {
+            @Override protected void send(String request, String payload) { }
+            @Override protected void closeTransport() { }
+        };
+        assertTrue(!plain.isCpp23(), "a link that is not a kgn-attach link is legacy");
         KgnAttachLink kgn = new KgnAttachLink(null) {
             @Override public String target() { return "test"; }
             @Override protected void writeBytes(byte[] line) { }

@@ -168,7 +168,7 @@ public final class Index {
         this.methodsByName = mbn;
 
         // ---- C++23 line -------------------------------------------------------------------------
-        this.dialects = dialects(scans);
+        this.dialects = dialects(this.roots, scans);
         this.typeConsts = scans.stream().flatMap(f -> f.typeConsts().stream()).toList();
         this.typeConstsByKey = typeConsts.stream().collect(Collectors.groupingBy(
                 TypeConstDef::key, TreeMap::new, Collectors.toUnmodifiableList()));
@@ -220,13 +220,24 @@ public final class Index {
 
     /**
      * Each file's dialect: it includes {@link #CPP23_MARKER} or {@link #LEGACY_MARKER} itself, or
-     * through an indexed header. {@code #include "a/b.hpp"} resolves to every scanned file whose
-     * path ends in {@code a/b.hpp}, which covers includes relative to the file and to a project
-     * include folder ({@code src/}). A header outside the index counts by its include text only.
+     * through an indexed header. {@code #include "a/b.hpp"} resolves against the including file's
+     * folder first ({@code "../hub/hubs.hpp"} included); failing that, to every scanned file in the
+     * same root whose path ends in {@code a/b.hpp}, which covers a project include folder
+     * ({@code src/}). A header outside the index counts by its include text only.
      */
-    private static Map<Path, Dialect> dialects(List<FileScan> scans) {
+    private static Map<Path, Dialect> dialects(List<Path> roots, List<FileScan> scans) {
         Map<Path, String> norm = new LinkedHashMap<>();
-        for (FileScan f : scans) norm.put(f.file(), "/" + f.file().toString().replace('\\', '/').toLowerCase(Locale.ROOT));
+        Map<String, Path> byNorm = new java.util.HashMap<>();
+        Map<Path, Path> rootOf = new java.util.HashMap<>();
+        for (FileScan f : scans) {
+            String n = normalized(f.file());
+            norm.put(f.file(), n);
+            byNorm.putIfAbsent(n, f.file());
+            Path abs = f.file().toAbsolutePath().normalize();
+            roots.stream().map(r -> r.toAbsolutePath().normalize()).filter(abs::startsWith)
+                    .max(java.util.Comparator.comparingInt(Path::getNameCount))
+                    .ifPresent(r -> rootOf.put(f.file(), r));
+        }
         Map<Path, Set<Path>> edges = new LinkedHashMap<>();
         Map<Path, boolean[]> marks = new LinkedHashMap<>(); // [cpp23, legacy]
         for (FileScan f : scans) {
@@ -238,9 +249,24 @@ public final class Index {
                 if (lower.equals(CPP23_MARKER) || lower.endsWith("/" + CPP23_MARKER)) m[0] = true;
                 String base = lower.substring(lower.lastIndexOf('/') + 1);
                 if (base.equals(LEGACY_MARKER.toLowerCase(Locale.ROOT))) m[1] = true;
-                String suffix = "/" + lower.replaceFirst("^(\\./)+", "");
+                Path here = null;
+                try {
+                    Path dir = f.file().toAbsolutePath().getParent();
+                    if (dir != null) here = byNorm.get(normalized(dir.resolve(p).normalize()));
+                } catch (java.nio.file.InvalidPathException e) {
+                    // not a path on this system: fall back to the suffix
+                }
+                if (here != null) {
+                    if (!here.equals(f.file())) to.add(here);
+                    continue;
+                }
+                // Leading ./ and ../ say nothing about where a project include folder is.
+                String suffix = "/" + lower.replaceFirst("^((\\.\\.?)/)+", "");
+                Path root = rootOf.get(f.file());
                 norm.forEach((file, n) -> {
-                    if (!file.equals(f.file()) && n.endsWith(suffix)) to.add(file);
+                    if (!file.equals(f.file()) && n.endsWith(suffix) && java.util.Objects.equals(rootOf.get(file), root)) {
+                        to.add(file);
+                    }
                 });
             }
             marks.put(f.file(), m);
@@ -274,6 +300,12 @@ public final class Index {
     }
 
     public Map<Path, Dialect> dialects() { return dialects; }
+
+    /** A path as dialect resolution compares it: absolute, normalized, '/' separators, lower case. */
+    private static String normalized(Path p) {
+        String s = p.toAbsolutePath().normalize().toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        return s.startsWith("/") ? s : "/" + s;
+    }
 
     /** C++23 message type constants ({@code namespace msg}), in file order. */
     public List<TypeConstDef> typeConstants() { return typeConsts; }

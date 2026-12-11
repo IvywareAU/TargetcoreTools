@@ -98,5 +98,6 @@ code --install-extension targetcore-tools-0.3.0.vsix
 | `targetcoreTools.java.path` | JAVA_HOME, then PATH | Java 25+ |
 | `targetcoreTools.server.jar` | bundled jar | a jar to run instead |
 | `targetcoreTools.extraRoots` | `C:\_Dev\_ClaudeCode\MSCS\Targetcore` | folders indexed besides the workspace |
+| `targetcoreTools.containerCheck` | empty | the `container_check` executable for hub container (`.mki`) checks; empty: the `targetcore.containerCheck` property or `TARGETCORE_CONTAINER_CHECK` |
 
 Logs: Output panel, "TargetCore Tools".

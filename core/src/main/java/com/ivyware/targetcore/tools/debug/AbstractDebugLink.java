@@ -79,12 +79,20 @@ public abstract class AbstractDebugLink implements DebugLink {
     private void abandon(CompletableFuture<List<Record>> f) {
         if (current != null && current.future() == f) {
             trace("abandoned " + current.request());
+            abandoned(current.request());
             reset();
             pump();
         } else {
             queue.removeIf(p -> p.future() == f);
         }
     }
+
+    /**
+     * The request just sent was abandoned (timed out or cancelled) before its reply came. Called on
+     * the link thread, before the next request is sent. A protocol whose answers carry no request
+     * name (kgn-attach) uses it to recognise the late answer and to stop work still queued for it.
+     */
+    protected void abandoned(String request) { }
 
     @Override
     public void setTrafficListener(Consumer<List<Record>> listener) {

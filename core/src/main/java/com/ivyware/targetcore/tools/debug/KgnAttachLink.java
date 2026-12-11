@@ -51,6 +51,11 @@ public abstract class KgnAttachLink extends AbstractDebugLink {
         protocol.request(request, payload);
     }
 
+    @Override
+    protected final void abandoned(String request) {
+        protocol.abandon();
+    }
+
     /** Feeds bytes read from the stream. Called on the reader thread only. */
     protected final void feed(byte[] buf, int off, int n) {
         for (int i = off; i < off + n; i++) {

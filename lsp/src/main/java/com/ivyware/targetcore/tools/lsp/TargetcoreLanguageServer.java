@@ -132,6 +132,15 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     private volatile long lastRefresh;
     /** N2: the container_check helper, or null when none is configured. */
     private volatile ContainerCheck containers;
+    /**
+     * Runs container checks one at a time, in the order they were asked for: two checks of one
+     * file (saved broken, then fixed) never finish out of order and publish the older verdict last.
+     */
+    private final java.util.concurrent.ExecutorService containerRuns = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "targetcore-container-check");
+        t.setDaemon(true);
+        return t;
+    });
     /** Container diagnostics last published, per .mki file (guarded by itself). */
     private final Map<Path, List<Diagnostic>> containerPublished = new HashMap<>();
 
@@ -175,7 +184,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
             } else {
                 checkContainers(ContainerCheck.find(roots));
             }
-        });
+        }, containerRuns);
 
         ServerCapabilities caps = new ServerCapabilities();
         caps.setTextDocumentSync(TextDocumentSyncKind.Full);
@@ -214,6 +223,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         live = null;
         if (l != null) l.close();
         if (workspace != null) workspace.close();
+        containerRuns.shutdownNow();
         return CompletableFuture.completedFuture(null);
     }
 
@@ -461,7 +471,12 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     }
 
     private void checkContainersAsync(List<Path> files) {
-        if (containers != null) CompletableFuture.runAsync(() -> checkContainers(files));
+        if (containers == null) return;
+        try {
+            containerRuns.execute(() -> checkContainers(files));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // shutting down
+        }
     }
 
     /** Runs container_check over the files and publishes each one whose verdict changed. */

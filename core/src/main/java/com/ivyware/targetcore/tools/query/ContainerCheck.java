@@ -44,9 +44,16 @@ public final class ContainerCheck {
     private static final int BATCH = 64;
 
     private final Path exe;
+    private final java.time.Duration timeout;
 
     public ContainerCheck(Path exe) {
+        this(exe, java.time.Duration.ofSeconds(60));
+    }
+
+    /** @param timeout how long one run of the helper (one batch of files) may take */
+    public ContainerCheck(Path exe, java.time.Duration timeout) {
         this.exe = exe;
+        this.timeout = timeout;
     }
 
     /** The helper named by {@link #PROPERTY} or {@link #ENV}, when it exists. */
@@ -114,18 +121,30 @@ public final class ContainerCheck {
             Process p = new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             Map<String, Path> byText = new LinkedHashMap<>();
             batch.forEach(f -> byText.put(f.toString(), f));
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
+            // The output is read on its own thread, so a helper that hangs with its output open
+            // cannot keep this one past the timeout: the wait comes first, then the kill.
+            List<String> lines = java.util.Collections.synchronizedList(new ArrayList<>());
+            Thread reader = Thread.ofPlatform().daemon().name("container-check-output").start(() -> {
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) lines.add(line);
+                } catch (IOException e) {
+                    // the process was killed: what was read so far is discarded below
+                }
+            });
+            if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                p.descendants().forEach(ProcessHandle::destroyForcibly);
+                p.destroyForcibly();
+                throw new IOException(exe + " did not finish in " + timeout.toSeconds() + " s");
+            }
+            reader.join(java.time.Duration.ofSeconds(5)); // the rest of the output, after the exit
+            synchronized (lines) {
+                for (String line : lines) {
                     int tab = line.indexOf('\t');
                     if (tab < 0) continue;
                     Path f = byText.get(line.substring(0, tab));
                     if (f != null) out.put(f, parse(line.substring(tab + 1)));
                 }
-            }
-            if (!p.waitFor(60, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                throw new IOException(exe + " did not finish in 60 s");
             }
         }
         return out;

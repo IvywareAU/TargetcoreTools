@@ -53,15 +53,28 @@ class DebugSessionTest {
             DebugException e = assertThrows(DebugException.class, () -> new DebugSession(link, null).attach());
             assertTrue(e.getMessage().contains(bad[0] + " " + bad[1]), e.getMessage());
         }
-        FakeDebugLink v1 = new FakeDebugLink() {
-            @Override
-            protected List<Record> reply(String request, String payload) {
-                return request.equals(DebugModel.HELLO)
-                        ? List.of(Records.record("hello", "kgn-attach", 1, 1, "x", "y"), Records.record("cap", "tree", "watch"))
-                        : super.reply(request, payload);
+        // Version 1 only from a C++23 program's agent: a legacy debug hub that says 1 is refused.
+        for (boolean cpp23 : new boolean[] {true, false}) {
+            FakeDebugLink v1 = new FakeDebugLink() {
+                @Override
+                protected List<Record> reply(String request, String payload) {
+                    return request.equals(DebugModel.HELLO)
+                            ? List.of(Records.record("hello", "kgn-attach", 1, 1, "x", "y"), Records.record("cap", "tree", "watch"))
+                            : super.reply(request, payload);
+                }
+
+                @Override
+                public boolean isCpp23() {
+                    return cpp23;
+                }
+            };
+            if (cpp23) {
+                assertEquals(1, new DebugSession(v1, null).attach().version());
+            } else {
+                DebugException e = assertThrows(DebugException.class, () -> new DebugSession(v1, null).attach());
+                assertTrue(e.getMessage().contains("kgn-attach 1"), e.getMessage());
             }
-        };
-        assertEquals(1, new DebugSession(v1, null).attach().version());
+        }
 
         FakeDebugLink noPumps = new FakeDebugLink() {
             @Override

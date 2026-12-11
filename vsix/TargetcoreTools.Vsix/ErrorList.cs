@@ -98,12 +98,18 @@ namespace Ivyware.TargetcoreTools.Vsix
         public Squiggles(ITextBuffer buffer)
         {
             this.buffer = buffer;
+            // DiagnosticsChanged comes on the JSON-RPC thread or a request's; the editor wants
+            // TagsChanged on its UI thread.
             LanguageService.Instance.DiagnosticsChanged += path =>
             {
-                string mine = CppContent.PathOf(buffer);
-                if (mine == null || (path != null && !path.Equals(mine, StringComparison.OrdinalIgnoreCase))) return;
-                ITextSnapshot s = buffer.CurrentSnapshot;
-                TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(s, 0, s.Length)));
+                _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    string mine = CppContent.PathOf(buffer);
+                    if (mine == null || (path != null && !path.Equals(mine, StringComparison.OrdinalIgnoreCase))) return;
+                    ITextSnapshot s = buffer.CurrentSnapshot;
+                    TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(s, 0, s.Length)));
+                });
             };
         }
 

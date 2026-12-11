@@ -44,9 +44,14 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       { scheme: 'file', language: 'cpp' },
       { scheme: 'file', language: 'c' },
     ],
-    initializationOptions: { extraRoots: config.get<string[]>('extraRoots', []) },
+    initializationOptions: {
+      extraRoots: config.get<string[]>('extraRoots', []),
+      // container_check (PLAN-CPP23.md N2); empty: the server's own default, if any.
+      ...(config.get<string>('containerCheck', '').trim() ? { containerCheck: config.get<string>('containerCheck', '').trim() } : {}),
+    },
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{cpp,cc,cxx,h,hpp,hxx,inl}'),
+      // .mki: a hub container saved, added or removed is checked again (the editor never opens one as C++).
+      fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{cpp,cc,cxx,h,hpp,hxx,inl,mki}'),
     },
   };
   client = new LanguageClient('targetcoreTools', 'TargetCore Tools', serverOptions, clientOptions);

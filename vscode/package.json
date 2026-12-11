@@ -52,6 +52,11 @@
           "default": "",
           "description": "targetcore-tools.jar to run. Empty: the jar bundled with the extension."
         },
+        "targetcoreTools.containerCheck": {
+          "type": "string",
+          "default": "",
+          "description": "container_check executable for the hub container (.mki) checks. Empty: the targetcore.containerCheck property or TARGETCORE_CONTAINER_CHECK variable, if set."
+        },
         "targetcoreTools.extraRoots": {
           "type": "array",
           "items": {

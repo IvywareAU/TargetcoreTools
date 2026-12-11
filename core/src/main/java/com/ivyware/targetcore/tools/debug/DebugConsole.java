@@ -105,16 +105,26 @@ public final class DebugConsole {
 
     /**
      * One thread per hub, for a node without pump figures (kgn-attach 1): {@code <address>
-     * [<class>]}. The thread ID is the hub's uid, or its position in the tree when it has none.
+     * [<class>]}. The thread ID is the hub's uid, which its {@code stop} records name. A hub with
+     * no uid, or one an earlier hub already has, gets an ID no hub's uid uses.
      */
     public static List<ThreadInfo> threads(Tree t) {
-        List<ThreadInfo> out = new ArrayList<>();
+        // Every real uid first, so a made-up ID can never take one from a hub later in the tree.
+        int[] ids = new int[t.nodes().size()];
         java.util.Set<Integer> used = new java.util.HashSet<>();
+        for (int i = 0; i < ids.length; i++) {
+            long uid = t.nodes().get(i).uid();
+            ids[i] = uid > 0 && uid <= Integer.MAX_VALUE && used.add((int) uid) ? (int) uid : -1;
+        }
         int next = 1;
-        for (Node n : t.nodes()) {
-            int id = n.uid() > 0 && n.uid() <= Integer.MAX_VALUE && !used.contains((int) n.uid()) ? (int) n.uid() : -1;
-            while (id < 0 || used.contains(id)) id = 1_000_000 + next++;
-            used.add(id);
+        List<ThreadInfo> out = new ArrayList<>();
+        for (int i = 0; i < ids.length; i++) {
+            Node n = t.nodes().get(i);
+            int id = ids[i];
+            if (id < 0) {
+                do id = 1_000_000 + next++; while (used.contains(id));
+                used.add(id);
+            }
             out.add(new ThreadInfo(id, n.address() + (n.cls().isEmpty() ? "" : " [" + n.cls() + "]")));
         }
         return out;

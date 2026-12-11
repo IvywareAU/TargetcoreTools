@@ -90,6 +90,22 @@ class Cpp23DialectTest {
     }
 
     @Test
+    void aRelativeIncludeWithDotDotCarriesTheDialectAndOtherRootsDoNot() {
+        Path other = Path.of("C:\\elsewhere");
+        FileScan hub = scan("src/hub/hubs.hpp", "#include <targetcore/rt.hpp>\n");
+        FileScan app = scan("src/app/a.cpp", "#include \"../hub/hubs.hpp\"\n");
+        // A header of the same name in another root, and a file there that includes it by name.
+        FileScan otherHub = scanner.scan(other.resolve("hub/hubs.hpp"), "int x;\n");
+        FileScan otherUser = scanner.scan(other.resolve("b.cpp"), "#include \"hub/hubs.hpp\"\n");
+        FileScan plain = scan("src/c.cpp", "#include \"hub/hubs.hpp\"\n"); // same root: project include folder
+        Index idx = new Index(List.of(ROOT, other), List.of(hub, app, otherHub, otherUser, plain), List.of());
+        assertAll(
+                () -> assertEquals(Dialect.CPP23, idx.dialectOf(ROOT.resolve("src/app/a.cpp")), "../hub/hubs.hpp"),
+                () -> assertEquals(Dialect.CPP23, idx.dialectOf(ROOT.resolve("src/c.cpp")), "hub/hubs.hpp in the same root"),
+                () -> assertEquals(Dialect.NONE, idx.dialectOf(other.resolve("b.cpp")), "its own hub/hubs.hpp, not ROOT's"));
+    }
+
+    @Test
     void topicPatternsCountOnlyInCpp23FilesButConstantsCountEverywhere() {
         String body = "void h::handle(const message& m) { if (m.topic == \"key\") {} send(d, \"mem\", p); "
                 + "if (m.topic != topic_) return; if (t == msg::a) {} }\n";

@@ -249,7 +249,10 @@ namespace Ivyware.TargetcoreTools.Vsix
             var handler = new HeaderDelimitedMessageHandler(p.StandardInput.BaseStream, p.StandardOutput.BaseStream, new JsonMessageFormatter());
             var rpc = new JsonRpc(handler);
             var s = new Server { Root = root, Process = p, Rpc = rpc };
-            AddMethod(rpc, "textDocument/publishDiagnostics", nameof(OnPublishDiagnostics));
+            // Bound to this server: a publish from a server already replaced (it may still be
+            // re-indexing while it shuts down) is dropped, not put back after the switch cleared.
+            rpc.AddLocalRpcMethod(typeof(Publisher).GetMethod(nameof(Publisher.On)), new Publisher(this, s),
+                new JsonRpcMethodAttribute("textDocument/publishDiagnostics") { UseSingleObjectParameterDeserialization = true });
             AddMethod(rpc, "window/logMessage", nameof(OnLogMessage));
             AddMethod(rpc, "window/showMessage", nameof(OnLogMessage));
             AddMethod(rpc, "workspace/codeLens/refresh", nameof(OnIgnoredRequest));
@@ -329,7 +332,22 @@ namespace Ivyware.TargetcoreTools.Vsix
 
         // ---- from the server ---------------------------------------------------------------
 
-        private void OnPublishDiagnostics(JToken p)
+        /// <summary>One server's publishDiagnostics handler: it knows which server it listens to.</summary>
+        private sealed class Publisher
+        {
+            private readonly LanguageService owner;
+            private readonly Server from;
+
+            public Publisher(LanguageService owner, Server from)
+            {
+                this.owner = owner;
+                this.from = from;
+            }
+
+            public void On(JToken p) => owner.OnPublishDiagnostics(from, p);
+        }
+
+        private void OnPublishDiagnostics(Server from, JToken p)
         {
             string path = new Uri((string)p["uri"]).LocalPath;
             var list = new List<Diag>();
@@ -348,6 +366,11 @@ namespace Ivyware.TargetcoreTools.Vsix
             }
             lock (gate)
             {
+                if (from != server)
+                {
+                    Log.Write("lsp: dropped diagnostics for " + path + " from the server on " + from.Root + " (replaced)");
+                    return;
+                }
                 if (list.Count == 0) diagnostics.Remove(path);
                 else diagnostics[path] = list;
             }

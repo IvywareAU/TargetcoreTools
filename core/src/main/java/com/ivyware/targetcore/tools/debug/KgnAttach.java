@@ -63,6 +63,12 @@ final class KgnAttach {
     /** DbgInject: the lines still to send, and how many were posted so far. */
     private final java.util.ArrayDeque<String> injectQueue = new java.util.ArrayDeque<>();
     private int injected;
+    /**
+     * Requests abandoned (timed out) while their command line was with the agent, oldest first.
+     * The agent answers command lines in order and its answers carry no request name, so the
+     * lines up to each one's final answer belong to it and are dropped.
+     */
+    private final java.util.ArrayDeque<String> stale = new java.util.ArrayDeque<>();
 
     /** Error codes the agent's control verbs use, passed through as they are (docs/debug-hub-v1.md, v2.md). */
     private static final java.util.Set<String> CODES =
@@ -178,12 +184,49 @@ final class KgnAttach {
         writeLine.accept(line);
     }
 
+    /**
+     * The request waiting now was abandoned by the link (it timed out). Its answer, when it comes,
+     * is dropped rather than taken for the next request's, and an inject's remaining lines are
+     * not sent.
+     */
+    synchronized void abandon() {
+        if (helloWanted) helloWanted = false; // answered locally: no line is out
+        if (pending == null) return;
+        stale.addLast(pending);
+        pending = null;
+        collected.clear();
+        injectQueue.clear();
+    }
+
+    /** True when {@code kind} is the last line the agent sends for {@code request}'s command. */
+    private static boolean ends(String request, String kind) {
+        return kind.equals("error") || switch (request) {
+            case DebugModel.TREE, DebugModel.PUMPS, DebugModel.HELD -> kind.equals("end");
+            case DebugModel.WATCH -> kind.equals("watching");
+            case DebugModel.PAUSE -> kind.equals("pausing");
+            case DebugModel.BREAK -> kind.equals("armed");
+            case DebugModel.RESUME -> kind.equals("resumed");
+            case DebugModel.EDIT -> kind.equals("edited");
+            case DebugModel.INJECT -> kind.equals("injected");
+            default -> true;
+        };
+    }
+
     /** One line from the agent, without its {@code \n}. */
     synchronized void onLine(String line) {
         List<Record> parsed = Records.parse(line);
         if (parsed.isEmpty()) return;
         Record r = parsed.getFirst();
         if (phase != Phase.READY && negotiate(r)) return;
+        boolean pushed = switch (r.kind()) {
+            case "stop", "msg", "dropped", "pong" -> true;
+            default -> false;
+        };
+        if (!pushed && !stale.isEmpty()) {
+            // Part of an abandoned request's answer: not the request waiting now.
+            if (ends(stale.peekFirst(), r.kind())) stale.pollFirst();
+            return;
+        }
         switch (r.kind()) {
             case "node", "link" -> {
                 if (DebugModel.TREE.equals(pending)) collected.add(r);

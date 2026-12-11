@@ -35,7 +35,8 @@ public final class DebugModel {
     public static final int VERSION = 2;
     /**
      * The versions it accepts: 2 (the legacy debug hub, debug-hub-v0..v2.md) and 1 (the C++23
-     * attach agent over its pipe, through {@link PipeDebugLink}; PLAN-CPP23.md A1).
+     * attach agent over its pipe, through {@link PipeDebugLink}; PLAN-CPP23.md A1). A legacy link
+     * accepts 2 only ({@link DebugSession#attach}).
      */
     public static final Set<Integer> VERSIONS = Set.of(1, 2);
 
