@@ -6,11 +6,11 @@ phase's Status. Newest phase last.
 ## Setup (11 Dec 2026)
 
 - **TargetcoreTools:** branch `cpp23-plan` (from `master` at `2d2dbad`). The plan itself is commit
-  `703cda8`; N1, A1 and A2 are **uncommitted** on that branch as of this writing.
+  `703cda8`; N1, A1 and A2 are commit `1a7aa79` on that branch (not merged or pushed).
 - **libtargetcore (A2, A3):** git worktree `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23-attach`, branch
   `attach-v2`, from `master` at `18457cef`. The main `C++23` tree has another session's
   uncommitted work (`libtargetcore/tests/CMakeLists.txt`, `test_gateway.cpp`), so nothing there is
-  touched. A2's changes are **uncommitted** on `attach-v2`; nothing is merged or pushed.
+  touched. A2's changes are commit `4432deaa` on `attach-v2`; nothing is merged or pushed.
 - **Linux:** the Ubuntu VirtualBox VM (`alex@192.168.1.50`, user's choice, 11 Dec 2026; settles the
   plan's open question "WSL or the VPS?"). Trees go to `~/claude-matrix/<dir>` only.
 - **Windows C++ toolchain:** VS 2026 only, through `vswhere -version "[18.0,19.0)"`. Since an update at
