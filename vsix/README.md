@@ -27,8 +27,15 @@ Java is found as `TARGETCORE_JAVA`, then `%JAVA_HOME%\bin\java.exe`, then `java.
 **Debug > Attach to TargetCore Node...** reads the `"type": "targetcore"` configurations of the
 nearest `.vscode\launch.json` at or above the open solution or folder: the same file VS Code uses.
 With several, it asks which. `${workspaceFolder}` is the folder holding `.vscode`; no other
-variable is expanded, so VS Code's `${command:targetcoreTools.pickKgnAttachProcess}` is refused
-with a message (the process list for C++23 programs is PLAN-CPP23.md V2).
+variable is expanded.
+
+C++23 programs need no `launch.json` (PLAN-CPP23.md V2): the same list also offers every running
+program serving `\\.\pipe\kgn-attach-*`, as "calculator.exe (pid 19140)" for its own
+`kgn-attach-<pid>` pipe or "pipe kgn-attach-x" for one started with `KGN_ATTACH=kgn-attach-x`
+(a `KGN_ATTACH` name without that prefix, such as `tc-gate`, still needs a `"pipe"`
+configuration). Choosing one attaches by `pid` (or `pipe`), with the open folder as the source
+root, so a CMake folder opened with Open Folder (Calculator) works as it is. A configuration whose `pid` is VS Code's
+`${command:targetcoreTools.pickKgnAttachProcess}` gets the same list of programs instead.
 
 ```jsonc
 {

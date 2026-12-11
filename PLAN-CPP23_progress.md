@@ -320,7 +320,27 @@ warnings left are CalcShell's (test fixture; native access is enabled for tests)
 TargetcoreTools `gradlew test --continue --rerun-tasks` (serial): 139 tests, 0 failed, 1 skipped
 (DapKgnAttach2GateTest's VM leg); DapHoldGateTest, DapPipeGateTest, LspLiveCpp23GateTest pass.
 
-### V2. Visual Studio for C++23 — Not started (needs PLAN.md Phase 6)
+### V2. Visual Studio for C++23 — In progress (attach part built; editor part needs Phase 6 step 2)
+
+Split with the other session by the user (11 Dec 2026): this session the attach part, the editor
+part after Phase 6 step 2 (the native editor extension) exists.
+
+**Attach part** (on Phase 6 step 1, 9d9bb41). The command refused a folder with no
+`.vscode\launch.json` (Calculator is read-only and has none) and VS Code's
+`${command:targetcoreTools.pickKgnAttachProcess}`. Now `KgnAttachProcesses.cs` lists
+`\\.\pipe\kgn-attach-*` (FindFirstFile: .NET Framework refuses device paths) as the VS Code picker
+does: `kgn-attach-<pid>` as "image (pid N)", any other `kgn-attach-x` as a pipe. A `KGN_ATTACH`
+name without the prefix (`tc-gate`) is not listed and still needs a `"pipe"` configuration.
+`AttachCommand` offers the launch.json configurations, then those programs, in one list; a program
+becomes `pid` (or `pipe`) with the open folder as `sourceRoots`; a configuration whose `pid` is the
+picker variable gets the program list. No change to the jar.
+Checked: the VSIX builds with VS 2026 MSBuild, no warnings (a scratch copy of HEAD's vsix plus
+these files, since the other session's step 2 files were mid-edit); the listing, from PowerShell
+over the same .cs, found a `kgn-attach-<pid>` pipe as "pwsh.exe (pid 4700)", `kgn-attach-v2probe`
+as a pipe and left out `tc-v2probe`; the gate calculator started with `KGN_ATTACH=1` was listed as
+"calculator.exe (pid 11864)". The by-hand gate in VS 2026 (attach, break on `key@calc.alu`, edit,
+step, beside the native debugger) is still to do: start the gate calculator with `KGN_ATTACH=1`,
+`KGN_ATTACH_WRITE=1` and open `build\a3-calculator\src` as a folder.
 
 ## How to rerun the gates
 

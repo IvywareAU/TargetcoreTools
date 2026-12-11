@@ -1,5 +1,6 @@
 // Debug > Attach to TargetCore Node...: starts the message debugger on a node, with the same
-// "targetcore" attach configurations VS Code uses (.vscode/launch.json beside the folder or solution).
+// "targetcore" attach configurations VS Code uses (.vscode/launch.json beside the folder or solution),
+// and every running C++23 program serving \\.\pipe\kgn-attach-* (PLAN-CPP23.md V2).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -31,28 +32,53 @@ namespace Ivyware.TargetcoreTools.Vsix
             ThreadHelper.ThrowIfNotOnUIThread();
             try
             {
+                // The launch.json configurations (legacy nodes, saved C++23 ones), then every running
+                // program serving kgn-attach (PLAN-CPP23.md V2): a C++23 folder such as Calculator needs
+                // no launch.json.
                 string folder = WorkspaceFolder();
-                if (folder == null)
+                string launchJson = folder == null ? null : LaunchConfigurations.Find(folder);
+                List<JObject> configs = launchJson == null ? new List<JObject>() : LaunchConfigurations.Read(launchJson);
+                List<KgnAttachProgram> programs = KgnAttachProcesses.List();
+                if (configs.Count == 0 && programs.Count == 0)
                 {
-                    Error("Open a folder or a solution first: the attach configurations are read from its .vscode\\launch.json.");
+                    Error((launchJson == null
+                              ? $"No .vscode\\launch.json found in {folder ?? "the open folder"} or above it, "
+                              : $"{launchJson} has no configuration with \"type\": \"targetcore\", ")
+                          + "and no running program serves kgn-attach (no \\\\.\\pipe\\kgn-attach-*). Start the C++23 program, "
+                          + "or add a \"targetcore\" attach configuration as for VS Code (see vsix\\README.md).");
                     return;
                 }
-                string launchJson = LaunchConfigurations.Find(folder);
-                if (launchJson == null)
-                {
-                    Error($"No .vscode\\launch.json found in {folder} or above it. Add a \"targetcore\" attach configuration, as for VS Code (see vsix\\README.md).");
-                    return;
-                }
-                List<JObject> configs = LaunchConfigurations.Read(launchJson);
-                if (configs.Count == 0)
-                {
-                    Error($"{launchJson} has no configuration with \"type\": \"targetcore\".");
-                    return;
-                }
-                JObject chosen = configs.Count == 1 ? configs[0] : Pick(configs);
-                if (chosen == null) return;
+                var labels = configs.Select(c => (string)c["name"] ?? "(unnamed)")
+                    .Concat(programs.Select(p => p.Label)).ToList();
+                int index = labels.Count == 1 ? 0 : Pick(labels);
+                if (index < 0) return;
 
-                string workspace = Path.GetDirectoryName(Path.GetDirectoryName(launchJson));
+                JObject chosen;
+                string workspace;
+                if (index < configs.Count)
+                {
+                    chosen = configs[index];
+                    workspace = Path.GetDirectoryName(Path.GetDirectoryName(launchJson));
+                    if (LaunchConfigurations.AsksForProcess(chosen))
+                    {
+                        // VS Code's ${command:targetcoreTools.pickKgnAttachProcess}: choose here instead.
+                        List<KgnAttachProgram> byPid = programs.Where(p => p.Pid.HasValue).ToList();
+                        if (byPid.Count == 0)
+                        {
+                            Error("No running program serves kgn-attach (no \\\\.\\pipe\\kgn-attach-<pid>).");
+                            return;
+                        }
+                        int p = byPid.Count == 1 ? 0 : Pick(byPid.Select(x => x.Label).ToList());
+                        if (p < 0) return;
+                        chosen = (JObject)chosen.DeepClone();
+                        chosen["pid"] = byPid[p].Pid.Value;
+                    }
+                }
+                else
+                {
+                    workspace = folder;
+                    chosen = LaunchConfigurations.ForProgram(programs[index - configs.Count], folder);
+                }
                 JObject session = LaunchConfigurations.ForSession(chosen, workspace, Settings.Java(), Settings.Jar());
                 string unexpanded = LaunchConfigurations.Unexpanded(session);
                 if (unexpanded != null)
@@ -99,10 +125,11 @@ namespace Ivyware.TargetcoreTools.Vsix
             return null;
         }
 
-        private static JObject Pick(List<JObject> configs)
+        /// <summary>The index of the chosen label, or -1.</summary>
+        private static int Pick(List<string> labels)
         {
             var list = new ListBox { Margin = new Thickness(8), MinHeight = 120 };
-            foreach (JObject c in configs) list.Items.Add((string)c["name"] ?? "(unnamed)");
+            foreach (string label in labels) list.Items.Add(label);
             list.SelectedIndex = 0;
             var ok = new Button { Content = "Attach", IsDefault = true, Margin = new Thickness(8), Padding = new Thickness(16, 2, 16, 2), HorizontalAlignment = HorizontalAlignment.Right };
             var panel = new DockPanel();
@@ -113,15 +140,15 @@ namespace Ivyware.TargetcoreTools.Vsix
             {
                 Title = "Attach to TargetCore Node",
                 Content = panel,
-                Width = 360,
-                Height = 240,
+                Width = 420,
+                Height = 260,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ResizeMode = ResizeMode.NoResize,
                 ShowInTaskbar = false,
             };
             ok.Click += (s, e) => window.DialogResult = true;
             list.MouseDoubleClick += (s, e) => window.DialogResult = true;
-            return window.ShowDialog() == true && list.SelectedIndex >= 0 ? configs[list.SelectedIndex] : null;
+            return window.ShowDialog() == true ? list.SelectedIndex : -1;
         }
 
         private void Error(string text)
@@ -166,6 +193,33 @@ namespace Ivyware.TargetcoreTools.Vsix
             session["$adapter"] = java;
             session["$adapterArgs"] = $"--enable-native-access=ALL-UNNAMED -jar \"{jar}\" dap";
             return session;
+        }
+
+        /// <summary>VS Code's process picker variable, which this command answers with its own list.</summary>
+        public const string PickProcessVariable = "${command:targetcoreTools.pickKgnAttachProcess}";
+
+        /// <summary>True when the configuration's "pid" is the process picker variable.</summary>
+        public static bool AsksForProcess(JObject config)
+        {
+            return config["pid"] is JValue v && v.Type == JTokenType.String && ((string)v).Trim() == PickProcessVariable;
+        }
+
+        /// <summary>
+        /// A configuration for a running C++23 program, as VS Code's "Attach to C++23 program" snippet makes:
+        /// by "pid", or by "pipe" for a KGN_ATTACH name; the open folder is the source root for hop-stack frames.
+        /// </summary>
+        public static JObject ForProgram(KgnAttachProgram program, string folder)
+        {
+            var config = new JObject
+            {
+                ["type"] = "targetcore",
+                ["request"] = "attach",
+                ["name"] = program.Label,
+            };
+            if (program.Pid.HasValue) config["pid"] = program.Pid.Value;
+            else config["pipe"] = program.Pipe;
+            if (!string.IsNullOrEmpty(folder)) config["sourceRoots"] = new JArray(folder);
+            return config;
         }
 
         /// <summary>The first ${...} variable left after expansion (a VS Code command variable), or null.</summary>
