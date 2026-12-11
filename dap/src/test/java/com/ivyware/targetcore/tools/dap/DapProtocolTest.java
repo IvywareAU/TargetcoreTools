@@ -8,8 +8,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.ivyware.targetcore.tools.debug.FakeDebugLink;
 import com.ivyware.targetcore.tools.debug.Records;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -75,10 +73,11 @@ class DapProtocolTest {
         assumeTrue(Files.isDirectory(LAN), "corpus folder missing: " + LAN + " (SKIPPED, not passed)");
         FakeDebugLink node = new FakeDebugLink();
 
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         var server = new TargetcoreDebugServer((args, log) -> {
             assertEquals(7790, args.port());
             assertEquals("Lan.Debug", args.address());
@@ -237,10 +236,11 @@ class DapProtocolTest {
     void aV0NodeServesNoBreakpoints() throws Exception {
         FakeDebugLink node = new FakeDebugLink();
         node.breaks = false;
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         var server = new TargetcoreDebugServer((args, log) -> node, System.err);
         var sl = DSPLauncher.createServerLauncher(server, serverIn, serverOut);
         server.connect(sl.getRemoteProxy());

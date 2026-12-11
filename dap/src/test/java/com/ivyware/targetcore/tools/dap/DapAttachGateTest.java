@@ -274,17 +274,11 @@ class DapAttachGateTest {
         private final List<AutoCloseable> streams = new ArrayList<>();
 
         private Adapter() throws IOException {
-            // java.nio pipes, not java.io's PipedInputStream: that one throws "Write end dead" when
-            // its buffer is empty and the thread that last wrote has ended. The adapter writes output
-            // events from the kgn-attach reader thread, which ends at a detach; if its "closed" line
-            // was the last write, the client's listener died before the disconnect reply came, and
-            // the cycle timed out (DapPipeGateTest, about half the runs on 11 Dec 2026).
-            java.nio.channels.Pipe toServer = java.nio.channels.Pipe.open();
-            java.nio.channels.Pipe toClient = java.nio.channels.Pipe.open();
-            var serverIn = java.nio.channels.Channels.newInputStream(toServer.source());
-            var clientOut = java.nio.channels.Channels.newOutputStream(toServer.sink());
-            var clientIn = java.nio.channels.Channels.newInputStream(toClient.source());
-            var serverOut = java.nio.channels.Channels.newOutputStream(toClient.sink());
+            var pipes = TestPipes.open();   // java.nio pipes: see TestPipes for why
+            var serverIn = pipes.serverIn();
+            var serverOut = pipes.serverOut();
+            var clientIn = pipes.clientIn();
+            var clientOut = pipes.clientOut();
             streams.addAll(List.of(clientOut, serverOut, serverIn, clientIn));
             var server = new TargetcoreDebugServer(TargetcoreDebugServer.TARGETCORE, System.out);
             var sl = DSPLauncher.createServerLauncher(server, serverIn, serverOut);

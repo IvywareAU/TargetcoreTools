@@ -2,8 +2,6 @@ package com.ivyware.targetcore.tools.lsp;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -42,10 +40,11 @@ final class LspHarness implements AutoCloseable {
     final InitializeResult init;
 
     LspHarness(List<Path> folders, List<Path> extraRoots, TargetcoreLanguageServer.LinkOpener links) throws Exception {
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         server = links == null ? new TargetcoreLanguageServer(System.err, code -> { })
                                : new TargetcoreLanguageServer(System.err, code -> { }, links);
         var sl = LSPLauncher.createServerLauncher(server, serverIn, serverOut);
