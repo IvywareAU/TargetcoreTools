@@ -39,6 +39,12 @@ only on message IDs (`P2Pmsg_*`):
   next message. Disconnecting releases everything held. The node refuses holds when it has an
   RS-232 or DMX512 connection unless started with `P2P_DEBUG_HUB_HOLD=force`
   (docs/debug-hub-v1.md).
+- *Change and replay (D3).* On a node started with `P2P_DEBUG_HUB_WRITE=1`: **Set Value** on a
+  held message's field changes it before its handler runs (a blob takes `"text"`, sent as UTF-16,
+  or hex). In the debug console, `inject <hub> <topic> "text" [from <src>]` (or `hex <bytes>`)
+  posts a message; `record <file>` / `record stop` records every delivered message with its
+  image; `replay <file> [fast]` posts a recording into the attached node, each message to the hub
+  that handled it (docs/debug-hub-v2.md).
 
 The extension only starts `java -jar server/targetcore-tools.jar lsp` (and `... dap` per debug
 session); all logic is in the jar.

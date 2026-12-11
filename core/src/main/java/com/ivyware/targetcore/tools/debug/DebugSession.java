@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -60,6 +61,7 @@ public final class DebugSession implements AutoCloseable {
     private Hello hello;
     private Set<String> caps = Set.of();
     private volatile boolean watching;
+    private volatile int watchLevel;
 
     /** @param index source index for topic names, or null */
     public DebugSession(DebugLink link, Index index) {
@@ -104,15 +106,85 @@ public final class DebugSession implements AutoCloseable {
 
     /** Turns the traffic tail on or off. While on, every batch is reported to {@code listener}. */
     public void watch(boolean on, TrafficListener listener) throws DebugException {
+        watch(on ? 1 : 0, listener);
+    }
+
+    /**
+     * {@code DbgWatch <level>}: 0 off, 1 the tail, 2 the tail with each message's image (v2 §3,
+     * needs {@code cap image}).
+     */
+    public void watch(int level, TrafficListener listener) throws DebugException {
         requireCap("watch");
-        if (on) {
+        if (level == 2) requireCap("image");
+        if (level < 0 || level > 2) throw new DebugException("watch level is 0, 1 or 2");
+        if (level > 0) {
             link.setTrafficListener(records -> deliver(records, listener));
         }
-        List<Record> reply = call(DebugModel.WATCH, on ? "1" : "0");
-        boolean now = reply.stream().anyMatch(r -> r.kind().equals("watching") && r.field(0).equals("1"));
-        if (now != on) throw new DebugException("node replied " + reply + " to watch " + (on ? 1 : 0));
-        watching = on;
-        if (!on) link.setTrafficListener(null);
+        List<Record> reply = call(DebugModel.WATCH, Integer.toString(level));
+        boolean now = reply.stream().anyMatch(r -> r.kind().equals("watching") && r.field(0).equals(Integer.toString(level)));
+        if (!now) throw new DebugException("node replied " + reply + " to watch " + level);
+        watching = level > 0;
+        watchLevel = level;
+        if (level == 0) link.setTrafficListener(null);
+    }
+
+    /** The current watch level (0 when not watching). */
+    public int watchLevel() {
+        return watching ? watchLevel : 0;
+    }
+
+    /** The wire literal of a {@code P2Pmsg_} name, from the index. */
+    public Optional<String> literalOf(String name) {
+        if (index == null) return Optional.empty();
+        return index.definitionsOf(name).stream().map(MessageIdDef::wireLiteral).filter(l -> l != null).findFirst();
+    }
+
+    /** True when the node serves {@code DbgEdit} (v2: {@code cap edit}). */
+    public boolean canEdit() {
+        return caps.contains("edit");
+    }
+
+    /** True when the node serves {@code DbgInject} (v2: {@code cap inject}). */
+    public boolean canInject() {
+        return caps.contains("inject");
+    }
+
+    /**
+     * Edits a held message (v2 §4): every {@code path -> value} applies, or none does. Returns
+     * the edited message's {@code fields} text.
+     */
+    public String edit(long hold, List<Map.Entry<String, String>> edits) throws DebugException {
+        requireCap("edit");
+        if (edits.isEmpty()) throw new DebugException("nothing to edit");
+        String payload = Records.format(edits.stream()
+                .map(e -> Records.record("set", hold, e.getKey(), e.getValue())).toList());
+        for (Record r : call(DebugModel.EDIT, payload)) {
+            if (r.kind().equals("edited")) return r.field(1);
+        }
+        throw new DebugException("DbgEdit: no 'edited' record in the reply");
+    }
+
+    /** One message to inject (v2 §5); empty strings take the node's defaults. */
+    public record Inject(String kind, String hub, String src, String dst, String topic, String data) {
+        public static Inject image(String hub, String hex) {
+            return new Inject("image", hub, "", "", "", hex);
+        }
+
+        public static Inject text(String hub, String topic, String text, String src) {
+            return new Inject("text", hub, src, "", topic, text);
+        }
+
+        public static Inject hex(String hub, String topic, String hex, String src) {
+            return new Inject("hex", hub, src, "", topic, hex);
+        }
+    }
+
+    /** Posts messages into the node in order (v2 §5). Returns how many were posted. */
+    public int inject(List<Inject> messages) throws DebugException {
+        requireCap("inject");
+        String payload = Records.format(messages.stream()
+                .map(m -> Records.record("inject", m.kind(), m.hub(), m.src(), m.dst(), m.topic(), m.data())).toList());
+        return (int) single(call(DebugModel.INJECT, payload), "injected");
     }
 
     public boolean isWatching() {

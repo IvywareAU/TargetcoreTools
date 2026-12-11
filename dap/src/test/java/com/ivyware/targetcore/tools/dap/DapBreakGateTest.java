@@ -185,7 +185,7 @@ class DapBreakGateTest {
 
     // ---- helpers ---------------------------------------------------------------------------
 
-    private static Map<String, Object> attachArgs(Path nodePub, Path stateDir) {
+    static Map<String, Object> attachArgs(Path nodePub, Path stateDir) {
         Map<String, Object> m = new HashMap<>();
         m.put("host", "127.0.0.1");
         m.put("port", DEBUG_PORT);
@@ -203,11 +203,11 @@ class DapBreakGateTest {
         sent.add(text);
     }
 
-    private static String hex(String text) {
+    static String hex(String text) {
         return java.util.HexFormat.of().formatHex(text.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
     }
 
-    private static FunctionBreakpoint bp(String name, String condition, String hit) {
+    static FunctionBreakpoint bp(String name, String condition, String hit) {
         FunctionBreakpoint b = new FunctionBreakpoint();
         b.setName(name);
         b.setCondition(condition);
@@ -215,13 +215,13 @@ class DapBreakGateTest {
         return b;
     }
 
-    private static Breakpoint[] setBreakpoints(IDebugProtocolServer dap, FunctionBreakpoint... bps) throws Exception {
+    static Breakpoint[] setBreakpoints(IDebugProtocolServer dap, FunctionBreakpoint... bps) throws Exception {
         var a = new SetFunctionBreakpointsArguments();
         a.setBreakpoints(bps);
         return dap.setFunctionBreakpoints(a).get(15, TimeUnit.SECONDS).getBreakpoints();
     }
 
-    private static StackFrame[] stack(IDebugProtocolServer dap, int thread) throws Exception {
+    static StackFrame[] stack(IDebugProtocolServer dap, int thread) throws Exception {
         var a = new StackTraceArguments();
         a.setThreadId(thread);
         return dap.stackTrace(a).get(15, TimeUnit.SECONDS).getStackFrames();
@@ -232,7 +232,7 @@ class DapBreakGateTest {
         return frames[1].getName().contains("(inline,") ? "inline" : "dispatch";
     }
 
-    private static Map<String, String> vars(IDebugProtocolServer dap, StackFrame frame, String scope) throws Exception {
+    static Map<String, String> vars(IDebugProtocolServer dap, StackFrame frame, String scope) throws Exception {
         var sa = new ScopesArguments();
         sa.setFrameId(frame.getId());
         Scope s = Arrays.stream(dap.scopes(sa).get(10, TimeUnit.SECONDS).getScopes())
@@ -250,7 +250,7 @@ class DapBreakGateTest {
         dap.next(a).get(10, TimeUnit.SECONDS);
     }
 
-    private static void cont(IDebugProtocolServer dap, int thread) throws Exception {
+    static void cont(IDebugProtocolServer dap, int thread) throws Exception {
         var a = new ContinueArguments();
         a.setThreadId(thread);
         assertTrue(dap.continue_(a).get(10, TimeUnit.SECONDS).getAllThreadsContinued());

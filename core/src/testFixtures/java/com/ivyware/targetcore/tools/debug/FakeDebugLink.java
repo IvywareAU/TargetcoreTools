@@ -21,6 +21,10 @@ public class FakeDebugLink extends AbstractDebugLink {
     public final List<String> breakTopics = new CopyOnWriteArrayList<>();
     public final List<Record> held = new CopyOnWriteArrayList<>();
     public volatile boolean pausing;
+    /** Serve v2 (image, edit, inject). */
+    public volatile boolean writes = true;
+    /** What v2 requests left behind: the inject records, in order. */
+    public final List<Record> injected = new CopyOnWriteArrayList<>();
 
     @Override
     protected void send(String request, String payload) {
@@ -41,8 +45,20 @@ public class FakeDebugLink extends AbstractDebugLink {
         return switch (request) {
             case DebugModel.HELLO -> List.of(
                     Records.record("hello", "kgn-attach", 2, 4242, "C:\\nodes\\LanNode.exe", "Lan"),
-                    breaks ? Records.record("cap", "tree", "pumps", "watch", "decode", "break", "step")
+                    breaks && writes ? Records.record("cap", "tree", "pumps", "watch", "decode", "break", "step", "image", "edit", "inject")
+                    : breaks ? Records.record("cap", "tree", "pumps", "watch", "decode", "break", "step")
                            : Records.record("cap", "tree", "pumps", "watch", "decode"));
+            case DebugModel.EDIT -> edit(payload);
+            case DebugModel.INJECT -> {
+                List<Record> recs = Records.parse(payload);
+                for (Record r : recs) {
+                    if (!r.kind().equals("inject") || r.field(0).equals("bad")) {
+                        yield List.of(Records.record("error", "badvalue", "bad inject"));
+                    }
+                }
+                injected.addAll(recs);
+                yield List.of(Records.record("injected", recs.size()));
+            }
             case DebugModel.BREAK -> {
                 breakTopics.clear();
                 Records.parse(payload).stream().filter(r -> r.kind().equals("bp")).forEach(r -> breakTopics.add(r.field(0)));
@@ -90,6 +106,32 @@ public class FakeDebugLink extends AbstractDebugLink {
         };
     }
 
+    /** DbgEdit on a held record: replaces each path's value in its fields text (type unchanged). */
+    private List<Record> edit(String payload) {
+        List<Record> sets = Records.parse(payload);
+        if (sets.isEmpty()) return List.of(Records.record("error", "badvalue", "no set"));
+        String hold = sets.getFirst().field(0);
+        Record h = held.stream().filter(x -> x.field(0).equals(hold)).findFirst().orElse(null);
+        if (h == null) return List.of(Records.record("error", "notheld", "hold " + hold + " is not held"));
+        String fields = h.field(8);
+        for (Record set : sets) {
+            String path = set.field(1);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(^|;)" + java.util.regex.Pattern.quote(path) + ":(\\w+)=[^;]*")
+                    .matcher(fields);
+            if (!m.find()) return List.of(Records.record("error", "nofield", "no field '" + path + "'"));
+            String value = set.field(2);
+            if (m.group(2).equals("int32") && !value.matches("-?\\d+")) {
+                return List.of(Records.record("error", "badvalue", "'" + value + "' is not an int32"));
+            }
+            String shown = m.group(2).equals("blob") ? (value.length() / 2) + " bytes " + value : value;
+            fields = fields.substring(0, m.start()) + m.group(1) + path + ":" + m.group(2) + "=" + shown + fields.substring(m.end());
+        }
+        List<String> f = new ArrayList<>(h.fields());
+        f.set(8, fields);
+        held.replaceAll(x -> x == h ? new Record(h.kind(), List.copyOf(f)) : x);
+        return List.of(Records.record("edited", hold, fields));
+    }
+
     /** Pushes one traffic batch, as the node would while watching. */
     public void push(Record... records) {
         received(DebugModel.TRAFFIC, Records.formatUtf8(List.of(records)));
@@ -109,6 +151,11 @@ public class FakeDebugLink extends AbstractDebugLink {
     /** A {@code msg} record. */
     public static Record msg(long seq, String hub, String action, String topic, String fields) {
         return Records.record("msg", seq, hub, action, "Lan.Client", hub, topic, fields, "");
+    }
+
+    /** A {@code msg} record under {@code DbgWatch 2}, with an image. */
+    public static Record msg(long seq, String hub, String action, String topic, String fields, String image) {
+        return Records.record("msg", seq, hub, action, "Lan.Client", hub, topic, fields, "", image);
     }
 
     @Override

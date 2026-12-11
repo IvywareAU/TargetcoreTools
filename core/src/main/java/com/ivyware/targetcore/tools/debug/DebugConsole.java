@@ -44,12 +44,41 @@ public final class DebugConsole {
               held        pumps the node holds at a message, and whether it is pausing
               watch on    tail routed traffic here, with decoded fields
               watch off   stop the tail
-              help        this list""";
+              inject <hub> <topic> "text" [from <src>]
+                          post a message with a text payload (UTF-16, as AlexTest sends) to a hub
+              inject <hub> <topic> hex <bytes> [from <src>]
+                          the same with a raw payload in hex
+              record <file>
+                          record every delivered message, with its image, to a trace file
+              record stop stop recording
+              replay <file> [fast]
+                          post a trace's messages into this node, each to the hub that handled
+                          it, keeping the recorded gaps (at most 5 s) unless fast
+              help        this list
+            Edit a held message's fields in the Variables view (Set Value).
+            inject, record and replay need a node started with P2P_DEBUG_HUB_WRITE=1 (record: any v2 node).""";
 
     private final DebugSession session;
+    /** The user's "watch on" and the front end's listener for it. */
+    private volatile boolean showing;
+    private volatile DebugSession.TrafficListener shown;
+    private volatile TraceFile.Recorder recorder;
+    private final java.util.function.LongConsumer sleeper;
 
     public DebugConsole(DebugSession session) {
+        this(session, ms -> {
+            try {
+                Thread.sleep(ms);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    /** @param sleeper waits between replayed messages; tests pass a recorder of the gaps */
+    public DebugConsole(DebugSession session, java.util.function.LongConsumer sleeper) {
         this.session = session;
+        this.sleeper = sleeper;
     }
 
     /** One thread per pump: {@code <hub> pump <id> [<func>] queue=<depth>}. */
@@ -90,6 +119,21 @@ public final class DebugConsole {
     /** Runs a console command. Traffic for {@code watch on} goes to {@code listener}. */
     public String evaluate(String expression, DebugSession.TrafficListener listener) throws DebugException {
         String cmd = expression.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        String raw = expression.strip();
+        String verb = cmd.contains(" ") ? cmd.substring(0, cmd.indexOf(' ')) : cmd;
+        String rest = raw.contains(" ") ? raw.substring(raw.indexOf(' ') + 1).strip() : "";
+        switch (verb) {
+            case "inject" -> {
+                return inject(rest);
+            }
+            case "record" -> {
+                return record(rest, listener);
+            }
+            case "replay" -> {
+                return replay(rest);
+            }
+            default -> { }
+        }
         return switch (cmd) {
             case "", "help", "?" -> HELP;
             case "tree" -> tree(session.tree());
@@ -98,15 +142,149 @@ public final class DebugConsole {
             case "held" -> session.canBreak() ? held(session.held(), session)
                     : "this node serves no breakpoints (observe only)";
             case "watch on", "watch", "watch 1" -> {
-                session.watch(true, listener);
+                showing = true;
+                shown = listener;
+                applyWatch();
                 yield "watching: traffic is shown below as it is routed";
             }
             case "watch off", "watch 0" -> {
-                session.watch(false, null);
-                yield "stopped watching";
+                showing = false;
+                applyWatch();
+                yield recorder == null ? "stopped watching" : "stopped showing traffic (still recording)";
             }
             default -> "unknown command '" + expression.strip() + "'\n" + HELP;
         };
+    }
+
+    // ---- D3: inject, record, replay (debug-hub-v2.md) ------------------------------------
+
+    /** Watch level from what is wanted: 2 while recording, 1 while showing, else off. */
+    private synchronized void applyWatch() throws DebugException {
+        int level = recorder != null ? 2 : showing ? 1 : 0;
+        if (level == 0) {
+            if (session.watchLevel() != 0) session.watch(0, null);
+            return;
+        }
+        session.watch(level, new DebugSession.TrafficListener() {
+            @Override
+            public void onTraffic(TrafficEvent e) {
+                DebugSession.TrafficListener l = shown;
+                if (showing && l != null) l.onTraffic(e);
+                TraceFile.Recorder r = recorder;
+                if (r != null) r.add(e.traffic());
+            }
+
+            @Override
+            public void onDropped(long count) {
+                DebugSession.TrafficListener l = shown;
+                if (showing && l != null) l.onDropped(count);
+            }
+        });
+    }
+
+    private static final java.util.regex.Pattern INJECT = java.util.regex.Pattern.compile(
+            "(?s)(\\S+)\\s+(\\S+)\\s+(?:\"((?:[^\"\\\\]|\\\\.)*)\"|hex\\s+([0-9A-Fa-fx ]+?))(?:\\s+from\\s+(\\S+))?\\s*");
+
+    private String inject(String args) throws DebugException {
+        if (!session.canInject()) {
+            return "this node does not serve inject (start it with P2P_DEBUG_HUB_WRITE=1)";
+        }
+        var m = INJECT.matcher(args);
+        if (!m.matches()) return "usage: inject <hub> <topic> \"text\" [from <src>] | inject <hub> <topic> hex <bytes> [from <src>]";
+        String hub = m.group(1);
+        String topic = wireTopic(m.group(2));
+        String src = m.group(5) == null ? "" : m.group(5);
+        DebugSession.Inject msg = m.group(3) != null
+                ? DebugSession.Inject.text(hub, topic, m.group(3).replace("\\\"", "\"").replace("\\\\", "\\"), src)
+                : DebugSession.Inject.hex(hub, topic, m.group(4).replace(" ", ""), src);
+        session.inject(List.of(msg));
+        return "injected " + topic + " into " + hub + (src.isEmpty() ? "" : " from " + src);
+    }
+
+    /** A {@code P2Pmsg_X} name becomes its wire literal when the index knows it. */
+    private String wireTopic(String name) {
+        return session.literalOf(name).orElse(name);
+    }
+
+    private synchronized String record(String args, DebugSession.TrafficListener listener) throws DebugException {
+        String a = args.strip();
+        if (a.isEmpty() || a.equalsIgnoreCase("stop") || a.equalsIgnoreCase("off")) {
+            TraceFile.Recorder r = recorder;
+            if (r == null) return a.isEmpty() ? "usage: record <file> | record stop" : "not recording";
+            recorder = null;
+            applyWatch();
+            try {
+                r.close();
+            } catch (java.io.IOException e) {
+                return "recording stopped, but closing " + r.file() + " failed: " + e.getMessage();
+            }
+            return "recorded " + r.messages() + " message(s) to " + r.file() + " (" + r.withImage()
+                    + " with an image" + (r.messages() > r.withImage() ? "; the rest were over 4 KB and can't be replayed" : "") + ")";
+        }
+        if (recorder != null) return "already recording to " + recorder.file();
+        if (!session.caps().contains("image")) return "this node does not serve message images (cap image, debug-hub v2)";
+        java.nio.file.Path file = java.nio.file.Path.of(unquote(a));
+        try {
+            recorder = TraceFile.Recorder.open(file, session.hello().exe(), System::currentTimeMillis);
+        } catch (java.io.IOException e) {
+            return "cannot record to " + file + ": " + e.getMessage();
+        }
+        if (shown == null) shown = listener;
+        try {
+            applyWatch();
+        } catch (DebugException e) {
+            try {
+                recorder.close();
+            } catch (java.io.IOException ignored) {
+                // reporting the watch failure
+            }
+            recorder = null;
+            throw e;
+        }
+        return "recording every delivered message to " + file + "; 'record stop' to end";
+    }
+
+    private String replay(String args) throws DebugException {
+        String a = args.strip();
+        boolean fast = false;
+        if (a.toLowerCase(Locale.ROOT).endsWith(" fast")) {
+            fast = true;
+            a = a.substring(0, a.length() - 5).strip();
+        }
+        if (a.isEmpty()) return "usage: replay <file> [fast]";
+        if (!session.canInject()) return "this node does not serve inject (start it with P2P_DEBUG_HUB_WRITE=1)";
+        java.nio.file.Path file = java.nio.file.Path.of(unquote(a));
+        List<TraceFile.Entry> entries;
+        try {
+            entries = TraceFile.read(file);
+        } catch (java.io.IOException e) {
+            return "cannot read " + file + ": " + e.getMessage();
+        }
+        TraceFile.Replayed r = TraceFile.replay(session, entries, fast, sleeper);
+        return "replayed " + r.posted() + " of " + r.total() + " message(s) from " + file
+                + (r.skipped() > 0 ? " (" + r.skipped() + " skipped: recorded without an image)" : "");
+    }
+
+    /** Whether a recording is running (for tests and front ends). */
+    public boolean isRecording() {
+        return recorder != null;
+    }
+
+    /** Stops a recording, if any; for detach. */
+    public void close() {
+        TraceFile.Recorder r = recorder;
+        recorder = null;
+        if (r != null) {
+            try {
+                r.close();
+            } catch (java.io.IOException e) {
+                // detaching
+            }
+        }
+    }
+
+    private static String unquote(String s) {
+        return s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"") ? s.substring(1, s.length() - 1) : s;
     }
 
     static String held(DebugModel.HeldState h, DebugSession s) {

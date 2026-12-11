@@ -39,6 +39,11 @@ public final class AlexTestNode implements AutoCloseable {
 
     /** Copies AlexTest.exe and the DLLs from {@code dllDir} into {@code dir} and starts the server. */
     public static AlexTestNode start(Path dir, Path dllDir, Path sec) throws IOException {
+        return start(dir, dllDir, sec, java.util.Map.of());
+    }
+
+    /** The same, with more environment variables (e.g. {@code P2P_DEBUG_HUB_WRITE=1}). */
+    public static AlexTestNode start(Path dir, Path dllDir, Path sec, java.util.Map<String, String> env) throws IOException {
         Files.createDirectories(dir);
         Files.copy(ALEX.resolve("AlexTest.exe"), dir.resolve("AlexTest.exe"));
         Files.copy(dllDir.resolve("Targetcore.dll"), dir.resolve("Targetcore.dll"));
@@ -46,6 +51,8 @@ public final class AlexTestNode implements AutoCloseable {
         ProcessBuilder pb = new ProcessBuilder(dir.resolve("AlexTest.exe").toString()).directory(dir.toFile());
         pb.environment().put("P2P_DEBUG_HUB_PORT", String.valueOf(DEBUG_PORT));
         pb.environment().put("P2P_DEBUG_HUB_SEC", sec.toString());
+        pb.environment().remove("P2P_DEBUG_HUB_WRITE");
+        pb.environment().putAll(env);
         AlexTestNode n = new AlexTestNode(pb.start());
         // AlexTest writes stdout in UTF-16 (_O_U16TEXT); Targetcore writes stderr in the ANSI code page.
         pump(n.process.getInputStream(), StandardCharsets.UTF_16LE, n.out::add);
@@ -74,8 +81,18 @@ public final class AlexTestNode implements AutoCloseable {
         return out.contains("  > " + text);
     }
 
+    /** The texts the server handled, in order. */
+    public List<String> receivedTexts() {
+        return out.stream().filter(l -> l.startsWith("  > ")).map(l -> l.substring(4)).toList();
+    }
+
     public int receivedCount() {
         return (int) out.stream().filter(l -> l.startsWith("[SERVER] BCast from 'AlexTest.Client'")).count();
+    }
+
+    /** Everything the node printed on stdout so far. */
+    public String stdout() {
+        return String.join("\n", out);
     }
 
     public String stderr() {

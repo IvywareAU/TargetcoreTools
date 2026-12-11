@@ -21,6 +21,9 @@ public final class DebugModel {
     public static final String PAUSE = "DbgPause";
     public static final String RESUME = "DbgResume";
     public static final String HELD = "DbgHeld";
+    /** v2 requests (debug-hub-v2.md §4, §5). */
+    public static final String EDIT = "DbgEdit";
+    public static final String INJECT = "DbgInject";
     /** Node-to-adapter wire literals. */
     public static final String REPLY = "DbgReply";
     public static final String TRAFFIC = "DbgTraffic";
@@ -76,12 +79,26 @@ public final class DebugModel {
         }
     }
 
+    /**
+     * A {@code msg} record. {@code image} is the message's serialized image in hex under
+     * {@code DbgWatch 2} (v2 §3), else "" (also when the node kept no whole image).
+     */
     public record Traffic(long seq, String hub, String action, String src, String dst, String topic,
-                          List<Field> fields, String rawFields, String note) {
+                          List<Field> fields, String rawFields, String note, String image) {
+        public Traffic(long seq, String hub, String action, String src, String dst, String topic,
+                       List<Field> fields, String rawFields, String note) {
+            this(seq, hub, action, src, dst, topic, fields, rawFields, note, "");
+        }
+
         static Optional<Traffic> of(Record r) {
             if (!r.kind().equals("msg")) return Optional.empty();
             return Optional.of(new Traffic(r.longField(0), r.field(1), r.field(2), r.field(3), r.field(4),
-                    r.field(5), parseFields(r.field(6)), r.field(6), r.field(7)));
+                    r.field(5), parseFields(r.field(6)), r.field(6), r.field(7), r.field(8)));
+        }
+
+        /** A delivery (one per message), as opposed to a {@code route} hop. */
+        public boolean isDelivery() {
+            return action.equals("dispatch") || action.equals("inline");
         }
     }
 

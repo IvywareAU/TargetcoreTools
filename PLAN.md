@@ -37,7 +37,7 @@ Build one Java core and put two thin front ends on it. The index and the Msgcore
 
 - **Language:** Java with Eclipse LSP4J, which implements both LSP and DAP. TargetCore and Msgcore are reached through the existing Panama bindings, so the decoder reuses production code instead of re-implementing the wire format.
 - **Packaging:** one executable jar with two entry points, `lsp` and `dap`, wrapped in a single VS Code extension. Other editors launch the same jar.
-- **Debug channel:** debug-hub messages on an authenticated TargetCore TCP link, so remote nodes can be debugged; the payloads use the C++23 attach agent's kgn-attach record grammar (version 2), so _NextStep already speaks most of it. Contract: [docs/debug-hub-v0.md](docs/debug-hub-v0.md), plus [docs/debug-hub-v1.md](docs/debug-hub-v1.md) for break and step (D2). The Java adapter reaches the link through the Panama bindings of Targetcore.dll (MSCS_JavaBindings).
+- **Debug channel:** debug-hub messages on an authenticated TargetCore TCP link, so remote nodes can be debugged; the payloads use the C++23 attach agent's kgn-attach record grammar (version 2), so _NextStep already speaks most of it. Contract: [docs/debug-hub-v0.md](docs/debug-hub-v0.md), plus [docs/debug-hub-v1.md](docs/debug-hub-v1.md) for break and step (D2) and [docs/debug-hub-v2.md](docs/debug-hub-v2.md) for change and replay (D3). The Java adapter reaches the link through the Panama bindings of Targetcore.dll (MSCS_JavaBindings).
 
 ## LSP server: features by phase
 
@@ -84,7 +84,7 @@ The node side needs a **debug hub**: an instrumented pump, compiled in by a buil
 
 **D2: Break and step.** Message breakpoints, pause and single-message stepping, and the hop stack and variables for the held message.
 
-**D3: Change and replay.** Edit a held message's fields before delivery, inject messages from the console, and record a traffic trace to replay into a test node.
+**D3: Change and replay.** Edit a held message's fields before delivery, inject messages from the console, and record a traffic trace to replay into a test node. (As built: the node serves edit and inject only when started with `P2P_DEBUG_HUB_WRITE=1`; a trace keeps each message's image, and messages over 4 KB are recorded but can't be replayed.)
 
 ## Milestones
 
@@ -97,8 +97,9 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | 2. DAP observe (D1) | 3 | Debug-hub message set v0 (after reading the kgn-attach agent protocol); debug hub behind a build flag; attach, list pump threads and queues, tail decoded traffic | Attaches to and detaches from a running TCP node without disturbing it | Done (11 Dec 2026) |
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Done (11 Dec 2026) |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Done (11 Dec 2026) |
+| 5. DAP change and replay (D3) | 3 | Debug-hub v2 (edit, inject, message images, behind `P2P_DEBUG_HUB_WRITE`); set a held message's fields; inject, record and replay from the debug console | Edit a held message and its handler gets the edit; inject a message; record traffic from one node and replay it into a fresh test node, which handles the same messages in the same order | Done (11 Dec 2026) |
 
-Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) is left out of the estimate: add about 3 weeks if D2 proves its worth.
+Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) was left out of the first estimate; it became Phase 5.
 
 ## Risks and open questions
 
@@ -114,7 +115,7 @@ Navigation comes first because it pays off daily and validates the index the DAP
 | Risk | Effect | Mitigation |
 | --- | --- | --- |
 | Pausing pumps on RS-232 or DMX512 links | Peers time out or devices misbehave | Holds only when a breakpoint or pause is set; the node refuses them while the process has an RS-232 or DMX512 connection unless `P2P_DEBUG_HUB_HOLD=force`, and `P2P_DEBUG_HUB_HOLD=off` disables them (debug-hub-v1 §2) |
-| Debug hub left on in production | An open control port into a live system | Off unless the build flag is set and `P2P_DEBUG_HUB_PORT` is given; its own TargetCore identity and allow-list (the adapter authenticates like any peer); binds 127.0.0.1 unless `P2P_DEBUG_HUB_BIND` says otherwise |
+| Debug hub left on in production | An open control port into a live system | Off unless the build flag is set and `P2P_DEBUG_HUB_PORT` is given; its own TargetCore identity and allow-list (the adapter authenticates like any peer); binds 127.0.0.1 unless `P2P_DEBUG_HUB_BIND` says otherwise; edit and inject (D3) only with `P2P_DEBUG_HUB_WRITE=1` |
 | Instrumentation overhead | Slower pumps even when nobody is attached | Compile-time flag, so release builds pay nothing |
 | The C++23 line has no MAP tables | Calculator-style hubs compare topic strings inside handle(), so a tree-sitter rule finds them only by pattern | Scope v1 to the macro-map line; for C++23, add topic constants or read the topic catalogue the design export already produces |
 | Running beside clangd | Duplicate hovers or diagnostics | Answer only on message symbols; return nothing elsewhere |

@@ -47,6 +47,8 @@ import org.eclipse.lsp4j.debug.PauseArguments;
 import org.eclipse.lsp4j.debug.Scope;
 import org.eclipse.lsp4j.debug.ScopesArguments;
 import org.eclipse.lsp4j.debug.ScopesResponse;
+import org.eclipse.lsp4j.debug.SetVariableArguments;
+import org.eclipse.lsp4j.debug.SetVariableResponse;
 import org.eclipse.lsp4j.debug.SetFunctionBreakpointsArguments;
 import org.eclipse.lsp4j.debug.SetFunctionBreakpointsResponse;
 import org.eclipse.lsp4j.debug.SetBreakpointsArguments;
@@ -104,6 +106,9 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
     /** Frame and variable handles, valid until the next resume (DAP's rule). */
     private final Map<Integer, Long> frameThreads = new ConcurrentHashMap<>();
     private final Map<Integer, List<Var>> varRefs = new ConcurrentHashMap<>();
+    /** For refs under the Fields scope: the held pump and the path prefix of their variables. */
+    private record FieldRef(long thread, String prefix) {}
+    private final Map<Integer, FieldRef> fieldRefs = new ConcurrentHashMap<>();
     private final AtomicInteger nextRef = new AtomicInteger(1);
 
     public TargetcoreDebugServer(LinkFactory links, PrintStream log) {
@@ -123,6 +128,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         caps.setSupportsFunctionBreakpoints(true);
         caps.setSupportsConditionalBreakpoints(true);
         caps.setSupportsHitConditionalBreakpoints(true);
+        caps.setSupportsSetVariable(true);
         return CompletableFuture.completedFuture(caps);
     }
 
@@ -249,9 +255,11 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
             if (refresher != null) refresher.shutdownNow();
             DebugSession s = session;
             BreakController b = breaks;
+            DebugConsole c = console;
             session = null;
             console = null;
             breaks = null;
+            if (c != null) c.close(); // ends a recording (D3)
             if (b != null) b.close();
             // The node keeps running: the adapter never terminates it. DbgBye clears the breakpoints
             // and resumes every held pump (debug-hub-v1 §2).
@@ -432,6 +440,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
     private void resetHandles() {
         frameThreads.clear();
         varRefs.clear();
+        fieldRefs.clear();
     }
 
     @Override
@@ -481,8 +490,10 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 return r;
             }
             List<Var> fields = BreakController.fieldVars(s.get());
+            Scope fieldScope = scope("Fields", fields, false);
+            fieldRefs.put(fieldScope.getVariablesReference(), new FieldRef(thread, ""));
             r.setScopes(new Scope[] {
-                    scope("Fields", fields, false),
+                    fieldScope,
                     scope("Message", BreakController.messageVars(s.get(), index), false)});
             return r;
         });
@@ -508,15 +519,40 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         return CompletableFuture.supplyAsync(() -> {
             VariablesResponse r = new VariablesResponse();
             List<Var> vars = varRefs.getOrDefault(args.getVariablesReference(), List.of());
+            FieldRef parent = fieldRefs.get(args.getVariablesReference());
             r.setVariables(vars.stream().map(v -> {
                 Variable out = new Variable();
                 out.setName(v.name());
                 out.setValue(v.value());
                 if (!v.type().isEmpty()) out.setType(v.type());
-                out.setVariablesReference(v.children().isEmpty() ? 0 : ref(v.children()));
+                int child = v.children().isEmpty() ? 0 : ref(v.children());
+                if (child != 0 && parent != null) fieldRefs.put(child, new FieldRef(parent.thread(), parent.prefix() + v.name() + "/"));
+                out.setVariablesReference(child);
                 return out;
             }).toArray(Variable[]::new));
             return r;
+        });
+    }
+
+    /** D3: a field of a held message is edited before its handler runs (debug-hub-v2 §4). */
+    @Override
+    public CompletableFuture<SetVariableResponse> setVariable(SetVariableArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            BreakController b = breaks;
+            FieldRef at = fieldRefs.get(args.getVariablesReference());
+            if (b == null || at == null) throw new CompletionException(fail("only a held message's fields can be set"));
+            String path = at.prefix() + args.getName();
+            try {
+                Stop n = b.edit(at.thread(), path, args.getValue());
+                SetVariableResponse r = new SetVariableResponse();
+                n.fields().stream().filter(f -> f.path().equals(path)).findFirst().ifPresentOrElse(f -> {
+                    r.setValue(f.value());
+                    r.setType(f.type());
+                }, () -> r.setValue(args.getValue()));
+                return r;
+            } catch (DebugException e) {
+                throw new CompletionException(fail("set " + path + ": " + e.getMessage()));
+            }
         });
     }
 
