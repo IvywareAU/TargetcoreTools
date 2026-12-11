@@ -28,7 +28,7 @@ Build one Java core and put two thin front ends on it. The index and the Msgcore
 
 | Component | Role | Talks to |
 | --- | --- | --- |
-| Editor (VS Code first; Helix, Neovim, Zed) | Hosts all servers | targetcore-lsp (LSP), targetcore-dap (DAP), clangd/cppdbg |
+| Editor (VS Code first, then Visual Studio 2026; Helix, Neovim, Zed) | Hosts all servers | targetcore-lsp (LSP), targetcore-dap (DAP), clangd/cppdbg |
 | targetcore-lsp | Go to handler, find senders, diagnostics, completion | Shared core |
 | targetcore-dap | Message breakpoints, pump threads, decoded fields | Shared core |
 | Shared core (Java, LSP4J) | Message index (IDs, handlers, hubs, routes); Msgcore decoder | Source tree (indexes), running node (attaches) |
@@ -36,7 +36,7 @@ Build one Java core and put two thin front ends on it. The index and the Msgcore
 | Running node | Debug hub, off by default | TCP or named-pipe transport |
 
 - **Language:** Java with Eclipse LSP4J, which implements both LSP and DAP. TargetCore and Msgcore are reached through the existing Panama bindings, so the decoder reuses production code instead of re-implementing the wire format.
-- **Packaging:** one executable jar with two entry points, `lsp` and `dap`, wrapped in a single VS Code extension. Other editors launch the same jar.
+- **Packaging:** one executable jar with two entry points, `lsp` and `dap`, wrapped in a single VS Code extension and, from Phase 6, a Visual Studio extension (VSIX). Other editors launch the same jar.
 - **Debug channel:** debug-hub messages on an authenticated TargetCore TCP link, so remote nodes can be debugged; the payloads use the C++23 attach agent's kgn-attach record grammar (version 2), so _NextStep already speaks most of it. Contract: [docs/debug-hub-v0.md](docs/debug-hub-v0.md), plus [docs/debug-hub-v1.md](docs/debug-hub-v1.md) for break and step (D2) and [docs/debug-hub-v2.md](docs/debug-hub-v2.md) for change and replay (D3). The Java adapter reaches the link through the Panama bindings of Targetcore.dll (MSCS_JavaBindings).
 
 ## LSP server: features by phase
@@ -86,6 +86,26 @@ The node side needs a **debug hub**: an instrumented pump, compiled in by a buil
 
 **D3: Change and replay.** Edit a held message's fields before delivery, inject messages from the console, and record a traffic trace to replay into a test node. (As built: the node serves edit and inject only when started with `P2P_DEBUG_HUB_WRITE=1`; a trace keeps each message's image, and messages over 4 KB are recorded but can't be replayed.)
 
+## Visual Studio (Phase 6)
+
+The corpus is Visual Studio solutions, so Visual Studio is where most of the C++ is written. Phase 6 brings both tools there without a second implementation: a VSIX starts the same jar, and lsp/, dap/ and core/ change only where Visual Studio needs something VS Code didn't.
+
+**V1: one extension, both protocols**
+
+- **LSP:** register `java -jar targetcore-tools.jar lsp` as a language server for C++ files, beside Visual Studio's own C++ IntelliSense (as it runs beside clangd in VS Code).
+- **DAP:** register `java -jar targetcore-tools.jar dap` as a debug adapter through Visual Studio's Debug Adapter Host, with an attach configuration like the VS Code one (host, port, identity).
+- **Commands:** menu entries for what VS Code reaches through its command palette: live attach and detach (`targetcore.live.attach`) and the debug-console commands.
+- **Packaging:** a VSIX, built with VS 2026 only, in a new `vsix/` folder beside `vscode/`. It carries the jar; Java 22+ comes from the machine, as for VS Code.
+
+**Checked first (week one), because the answers set the scope**
+
+- Which extension model to use: the in-process VSSDK (`ILanguageClient`) or the newer out-of-process VisualStudio.Extensibility, and whether VS 2026 supports both.
+- Which LSP features Visual Studio's client shows for a second server on C++ files: hover, definition, references, diagnostics and completion are expected; code lens and inlay hints may not be. Any that are missing are listed in the phase notes, not built another way.
+- Whether a Debug Adapter Host session can run beside the native C++ debugger on the same process, the equivalent of VS Code's compound launch.
+- How the workspace root reaches the server when a solution, rather than a folder, is open.
+
+**Gate.** On the P2PeerLan solution in VS 2026: definition, references, hover and diagnostics on message IDs give the same answers as in VS Code; attach to a test node, break on a message, inspect and edit its fields, and step it through. Confirmed by hand in Visual Studio, as Phase 2's VS Code attach was.
+
 ## Milestones
 
 About 15 weeks of full-time work for one developer; rough estimates, to be revised after Phase 0. Usable navigation after 5 weeks, message debugging after 12.
@@ -98,8 +118,9 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Done (11 Dec 2026) |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Done (11 Dec 2026) |
 | 5. DAP change and replay (D3) | 3 | Debug-hub v2 (edit, inject, message images, behind `P2P_DEBUG_HUB_WRITE`); set a held message's fields; inject, record and replay from the debug console | Edit a held message and its handler gets the edit; inject a message; record traffic from one node and replay it into a fresh test node, which handles the same messages in the same order | Done (11 Dec 2026) |
+| 6. Visual Studio (V1) | 3 | A VS 2026 extension (VSIX) that starts the same jar: the LSP features in C++ editors and the DAP adapter as a debug engine | On the P2PeerLan solution in VS 2026: definition, references, hover and diagnostics on message IDs; attach to a test node, break on a message, inspect and edit its fields, step it through | Planned |
 
-Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) was left out of the first estimate; it became Phase 5.
+Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) was left out of the first estimate; it became Phase 5. Visual Studio was an open question; it became Phase 6.
 
 ## Risks and open questions
 
@@ -108,7 +129,7 @@ Navigation comes first because it pays off daily and validates the index the DAP
 - Settled: each project keeps its IDs as `#define P2Pmsg_X L"..."` in one vocabulary header (WebMsg.h, LanMsg.h, DspMsg.h), and all 158 map entries across DspChain, P2PeerWeb and P2PeerLan are literal and outside `#if` blocks. Tree-sitter is enough; libclang is dropped.
 - Settled (11 Dec 2026): message IDs appear only in C++. The Java bindings (hand-written FFI in AST\java and PanamaJavaExamples) carry topic strings, never `P2Pmsg_` constants, so the index covers C++ only.
 - Settled (11 Dec 2026): references follow the wire literal, not only the macro name. Two macros with the same literal are one message on the wire (e.g. P2PeerLan's `P2Pmsg_WebSessionData_Lan` and P2PeerWeb's `P2Pmsg_WebSessionData`, both `L"WebSessionData"`), so each lists the other's sites, marked as the same wire.
-- Which editors matter? VS Code comes first; Visual Studio needs a custom VSIX and costs extra.
+- Settled (11 Dec 2026): Visual Studio is wanted as well as VS Code, since the corpus is built as VS 2026 solutions. It is Phase 6 (see "Visual Studio" below).
 
 **Risks**
 
