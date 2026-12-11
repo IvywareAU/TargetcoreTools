@@ -35,6 +35,8 @@ class ChangeReplayTest {
         assertEquals("680069000000", BreakController.wireValue("blob", "\"hi\""), "UTF-16LE with its NUL");
         assertEquals("0a0b", BreakController.wireValue("blob", "0x0a0b"));
         assertEquals("0a0b", BreakController.wireValue("blob", "0a 0b"));
+        assertEquals("67006100740065002d0031000000", BreakController.wireValue("blob", "14 bytes 67006100740065002d0031000000"),
+                "the value as the Variables view shows it, which VS puts in the edit box");
         assertEquals("say \"x\"", BreakController.wireValue("wstr", "\"say \\\"x\\\"\""));
         assertEquals("42", BreakController.wireValue("int32", " 42 "));
     }

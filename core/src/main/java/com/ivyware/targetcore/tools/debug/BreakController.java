@@ -266,7 +266,10 @@ public final class BreakController implements AutoCloseable {
                         : (text + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
                 return java.util.HexFormat.of().formatHex(b);
             }
-            String hex = v.startsWith("0x") || v.startsWith("0X") ? v.substring(2) : v;
+            // The value as the Variables view shows it ("14 bytes 6700..."): Visual Studio and VS
+            // Code fill the edit box with it, so an unchanged or hex-edited value must go back.
+            String hex = v.replaceFirst("^\\d+ bytes\\s+", "");
+            hex = hex.startsWith("0x") || hex.startsWith("0X") ? hex.substring(2) : hex;
             return hex.replace(" ", "");
         }
         return text;
