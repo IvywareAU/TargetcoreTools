@@ -210,6 +210,27 @@ public final class MessageInfo {
         return out;
     }
 
+    /** Which side of a message {@link #sites} lists. */
+    public enum Side {
+        /** Where it is received: map entries (legacy) and topic tests (C++23 {@code ==}/{@code !=}). */
+        HANDLERS,
+        /** Where it is built or sent. */
+        SENDERS;
+
+        boolean includes(RefKind k) {
+            return this == HANDLERS ? k == RefKind.HANDLER || k == RefKind.COMPARE : k == RefKind.SEND;
+        }
+    }
+
+    /**
+     * The handlers or the senders of a message, wire twins included: {@link #references} filtered
+     * by kind, for editors whose reference list cannot tell them apart (Visual Studio's Find
+     * Handlers / Find Senders).
+     */
+    public List<Reference> sites(String name, Side side) {
+        return references(name, false).stream().filter(r -> side.includes(r.kind())).toList();
+    }
+
     /** What the message carries; see {@link Payload}. */
     public Payload payload(String name) {
         List<LinkedStruct> structs = linkedStructs(name);

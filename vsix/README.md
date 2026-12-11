@@ -84,4 +84,30 @@ On a test node (AlexTest with a flagged Targetcore.dll, or the A3 calculator):
 4. Step (F10) delivers it and stops at the next message on that pump/hub; Continue (F5) runs on.
 5. The Immediate window runs `watch on` and `inject ...`.
 6. With VS's native debugger attached to the same process too (C++23: calculator.exe), a native
-   breakpoint in a handler still hits while a message is held elsewhere.
+   breakpoint in a handler still hits while a message is held elsewhere. Turn off Tools > Options >
+   Debugging > General > "Break all processes when one process breaks" before attaching: with it
+   on (the default), a message stop also stops the native process, so the program hangs and the
+   native breakpoint hits only after Continue. Visual Studio does not switch to that native
+   thread by itself; pick it in the Threads window or the process list.
+
+## In the editor (Phase 6 step 2)
+
+Visual Studio does not start a language server on C++ files, so the extension is the jar's
+client itself: opening a C/C++ file starts `java -jar targetcore-tools.jar lsp` on that file's
+project root (the nearest folder up with a .sln, .slnx or .git; opening a file of another project
+restarts it there). Edits are sent as you type.
+
+| VS Code | Visual Studio |
+| --- | --- |
+| Hover on a message ID | QuickInfo (hover, or Ctrl+K, Ctrl+I): a TargetCore section below IntelliSense's |
+| Problems | Error List (and squiggles) |
+| References, split by the code lens | Right-click > Find TargetCore Handlers / Find TargetCore Senders: the "TargetCore" Output pane, one `file(line,col)` line per site (double-click jumps; a single site opens directly) |
+| Go to Definition | F12 (IntelliSense) |
+
+Code lenses, inlay hints, rename and completion have no place in Visual Studio's editor here.
+
+## Phase 6 gate, step 2
+
+`LspSitesGateTest` checks the handlers/senders request over the corpus. By hand in VS 2026, on a
+corpus project: hover on a `P2Pmsg_` ID, the Error List, and Find TargetCore Handlers / Senders
+give the same answers as VS Code.

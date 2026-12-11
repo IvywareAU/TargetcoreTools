@@ -58,6 +58,7 @@ import org.eclipse.lsp4j.RenameParams;
 import org.eclipse.lsp4j.TextEdit;
 import org.eclipse.lsp4j.WorkspaceEdit;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 import org.eclipse.lsp4j.jsonrpc.messages.Either3;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
@@ -589,6 +590,57 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     /** For tests: the live link, if attached. */
     public LiveLink live() {
         return live;
+    }
+
+    /** {@code targetcore/sites} parameters: a position on a message symbol and the side wanted. */
+    public static final class SitesParams extends TextDocumentPositionParams {
+        /** {@code handlers} or {@code senders}. */
+        public String kind;
+    }
+
+    /** One handler or sender: where it is, the text there, and whether it names a wire twin. */
+    public static final class Site {
+        public Location location;
+        public String name;
+        public String kind;
+        public boolean sameWire;
+    }
+
+    /** {@code targetcore/sites} result: the symbol at the position and its sites (empty off a message). */
+    public static final class SitesResult {
+        public String symbol;
+        public List<Site> sites = new ArrayList<>();
+    }
+
+    /**
+     * {@code targetcore/sites}: the handlers or the senders of the message at a position. Visual
+     * Studio's extension asks it for Find Handlers / Find Senders, since a reference list does not
+     * say which is which.
+     */
+    @JsonRequest("targetcore/sites")
+    public CompletableFuture<SitesResult> sites(SitesParams p) {
+        return CompletableFuture.supplyAsync(() -> {
+            MessageInfo.Side side;
+            try {
+                side = MessageInfo.Side.valueOf(String.valueOf(p.kind).toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new ResponseErrorException(new ResponseError(ResponseErrorCode.InvalidParams,
+                        "kind is handlers or senders, not " + p.kind, null));
+            }
+            SitesResult out = new SitesResult();
+            at(p).ifPresent(a -> {
+                out.symbol = a.id();
+                for (Reference r : a.info().sites(a.id(), side)) {
+                    Site s = new Site();
+                    s.location = Positions.location(r.loc(), r.name());
+                    s.name = r.name();
+                    s.kind = r.kind().name().toLowerCase(java.util.Locale.ROOT);
+                    s.sameWire = r.sameWire();
+                    out.sites.add(s);
+                }
+            });
+            return out;
+        });
     }
 
     private final WorkspaceService workspaceService = new WorkspaceService() {

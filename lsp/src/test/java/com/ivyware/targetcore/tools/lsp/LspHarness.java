@@ -30,6 +30,14 @@ import org.eclipse.lsp4j.services.LanguageServer;
 final class LspHarness implements AutoCloseable {
     final TargetcoreLanguageServer server;
     final LanguageServer proxy;
+    /** The same proxy, typed with the server's own requests ({@code targetcore/...}). */
+    final Server remote;
+
+    /** LanguageServer plus the requests only this server answers. */
+    interface Server extends LanguageServer {
+        @org.eclipse.lsp4j.jsonrpc.services.JsonRequest("targetcore/sites")
+        CompletableFuture<com.google.gson.JsonObject> sites(com.google.gson.JsonObject params);
+    }
     final RecordingClient client = new RecordingClient();
     final InitializeResult init;
 
@@ -43,9 +51,10 @@ final class LspHarness implements AutoCloseable {
         var sl = LSPLauncher.createServerLauncher(server, serverIn, serverOut);
         server.connect(sl.getRemoteProxy());
         sl.startListening();
-        var cl = LSPLauncher.createClientLauncher(client, clientIn, clientOut);
+        var cl = org.eclipse.lsp4j.jsonrpc.Launcher.createLauncher(client, Server.class, clientIn, clientOut);
         cl.startListening();
-        proxy = cl.getRemoteProxy();
+        remote = cl.getRemoteProxy();
+        proxy = remote;
 
         InitializeParams p = new InitializeParams();
         p.setWorkspaceFolders(folders.stream()
