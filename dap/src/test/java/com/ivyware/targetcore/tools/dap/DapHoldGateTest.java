@@ -86,7 +86,8 @@ class DapHoldGateTest {
             IDebugProtocolServer dap = a.dap;
             var caps = dap.initialize(new InitializeRequestArguments()).get(10, TimeUnit.SECONDS);
             assertTrue(caps.getSupportsFunctionBreakpoints() && caps.getSupportsSetVariable());
-            dap.attach(Map.of("pid", calc.pid())).get(30, TimeUnit.SECONDS);
+            dap.attach(Map.of("pid", calc.pid(), "sourceRoots", List.of(CALC_EXE.getParent().getParent().getParent().toString())))
+                    .get(30, TimeUnit.SECONDS);
             assertTrue(a.client.initialized.await(5, TimeUnit.SECONDS), "no initialized event");
             System.out.println("A3 gate: attach output:\n" + a.text());
             assertTrue(a.text().contains("kgn-attach 2"), a.text());
@@ -121,6 +122,10 @@ class DapHoldGateTest {
             StackFrame[] frames = stack(dap, alu);
             System.out.println("A3 gate: hop stack of key 7:\n  "
                     + String.join("\n  ", Arrays.stream(frames).map(StackFrame::getName).toList()));
+            // The hop stack: the C++23 handler, the hub, both routers (watch is on), the origin.
+            assertEquals(List.of("alu_hub::handle  [m.topic == \"key\"]", "key held at calc.alu (handle, pump " + alu + ")",
+                            "routed by calc to calc.alu", "routed by calc.keyboard to calc", "calc.keyboard.key_7 (origin)"),
+                    Arrays.stream(frames).map(StackFrame::getName).toList());
             Map<String, String> fields = vars(dap, frames[0], "Fields");
             System.out.println("A3 gate: fields " + fields);
             assertEquals("7", unquote(fieldValue(fields, "payload")), fields.toString());

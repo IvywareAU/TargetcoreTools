@@ -7,6 +7,7 @@ import com.ivyware.targetcore.tools.debug.BreakController.Var;
 import com.ivyware.targetcore.tools.debug.DebugConsole;
 import com.ivyware.targetcore.tools.debug.DebugConsole.ThreadInfo;
 import com.ivyware.targetcore.tools.debug.DebugLink;
+import com.ivyware.targetcore.tools.debug.DebugModel;
 import com.ivyware.targetcore.tools.debug.DebugModel.Stop;
 import com.ivyware.targetcore.tools.debug.DebugSession;
 import com.ivyware.targetcore.tools.debug.DebugSession.DebugException;
@@ -47,6 +48,8 @@ import org.eclipse.lsp4j.debug.PauseArguments;
 import org.eclipse.lsp4j.debug.Scope;
 import org.eclipse.lsp4j.debug.ScopesArguments;
 import org.eclipse.lsp4j.debug.ScopesResponse;
+import org.eclipse.lsp4j.debug.SetExpressionArguments;
+import org.eclipse.lsp4j.debug.SetExpressionResponse;
 import org.eclipse.lsp4j.debug.SetVariableArguments;
 import org.eclipse.lsp4j.debug.SetVariableResponse;
 import org.eclipse.lsp4j.debug.SetFunctionBreakpointsArguments;
@@ -63,6 +66,8 @@ import org.eclipse.lsp4j.debug.StoppedEventArguments;
 import org.eclipse.lsp4j.debug.StoppedEventArgumentsReason;
 import org.eclipse.lsp4j.debug.TerminatedEventArguments;
 import org.eclipse.lsp4j.debug.Thread;
+import org.eclipse.lsp4j.debug.ProcessEventArguments;
+import org.eclipse.lsp4j.debug.ProcessEventArgumentsStartMethod;
 import org.eclipse.lsp4j.debug.ThreadEventArguments;
 import org.eclipse.lsp4j.debug.ThreadEventArgumentsReason;
 import org.eclipse.lsp4j.debug.ThreadsResponse;
@@ -129,6 +134,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         caps.setSupportsConditionalBreakpoints(true);
         caps.setSupportsHitConditionalBreakpoints(true);
         caps.setSupportsSetVariable(true);
+        caps.setSupportsSetExpression(true); // Visual Studio edits Watch values with setExpression
         return CompletableFuture.completedFuture(caps);
     }
 
@@ -159,11 +165,27 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                         + ", " + a.target() + ", kgn-attach " + hello.version() + "), " + String.join(" ", s.caps()) + ". Type 'help' in the debug console."
                         + (s.canBreak() ? " Message breakpoints: add a function breakpoint P2Pmsg_X or P2Pmsg_X@hub.address."
                                         : " This node serves no breakpoints (observe only)."));
+                client.process(processEvent(hello));
                 client.initialized();
             } catch (IOException | DebugException | RuntimeException e) {
                 throw new CompletionException(fail("attach failed: " + e.getMessage()));
             }
         });
+    }
+
+    /**
+     * The attached program as a DAP {@code process} event. VS Code ignores it; Visual Studio's Debug
+     * Adapter Host shows a session with none as process "[N/A]" with no threads.
+     */
+    static ProcessEventArguments processEvent(DebugModel.Hello hello) {
+        ProcessEventArguments p = new ProcessEventArguments();
+        String exe = hello.exe();
+        int slash = Math.max(exe.lastIndexOf('\\'), exe.lastIndexOf('/'));
+        p.setName(exe.isEmpty() ? "TargetCore node" : exe.substring(slash + 1));
+        if (hello.pid() > 0 && hello.pid() <= Integer.MAX_VALUE) p.setSystemProcessId((int) hello.pid());
+        p.setIsLocalProcess(true);
+        p.setStartMethod(ProcessEventArgumentsStartMethod.ATTACH);
+        return p;
     }
 
     @Override
@@ -212,7 +234,8 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
             } catch (DebugException e) {
                 log.println("targetcore-dap: threads: " + e.getMessage());
             }
-            r.setThreads(threads.stream().map(t -> {
+            // In id order, which is the tree's order: the node lists them from a map.
+            r.setThreads(threads.stream().sorted(java.util.Comparator.comparingInt(ThreadInfo::id)).map(t -> {
                 Thread th = new Thread();
                 th.setId(t.id());
                 th.setName(t.name());
@@ -224,6 +247,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
 
     @Override
     public CompletableFuture<EvaluateResponse> evaluate(EvaluateArguments args) {
+        if (!isConsole(args.getContext())) return evaluateField(args);
         return CompletableFuture.supplyAsync(() -> {
             DebugConsole c = console;
             if (c == null) throw new CompletionException(fail("not attached"));
@@ -234,6 +258,53 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 return r;
             } catch (DebugException e) {
                 throw new CompletionException(fail(e.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * The debug console sends {@code repl} (VS Code) or nothing. Every other context (watch, hover,
+     * clipboard, variables: Visual Studio re-evaluates watches at each stop and hovers any
+     * identifier) names a field of the held message and never runs a console command.
+     */
+    static boolean isConsole(String context) {
+        return context == null || context.isEmpty() || context.equals("repl");
+    }
+
+    private CompletableFuture<EvaluateResponse> evaluateField(EvaluateArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            BreakController b = breaks;
+            Long thread = args.getFrameId() == null ? null : frameThreads.get(args.getFrameId());
+            var f = b == null || thread == null ? java.util.Optional.<com.ivyware.targetcore.tools.debug.DebugModel.Field>empty() : b.field(thread, args.getExpression());
+            if (f.isEmpty()) throw new CompletionException(fail(args.getExpression() + " is not a field of the held message"));
+            EvaluateResponse r = new EvaluateResponse();
+            r.setResult(f.get().value());
+            if (!f.get().type().isEmpty()) r.setType(f.get().type());
+            r.setVariablesReference(0);
+            return r;
+        });
+    }
+
+    /** A Watch value edited in Visual Studio: the same edit as setVariable, by field path. */
+    @Override
+    public CompletableFuture<SetExpressionResponse> setExpression(SetExpressionArguments args) {
+        return CompletableFuture.supplyAsync(() -> {
+            BreakController b = breaks;
+            Long thread = args.getFrameId() == null ? null : frameThreads.get(args.getFrameId());
+            if (b == null || thread == null || b.field(thread, args.getExpression()).isEmpty()) {
+                throw new CompletionException(fail("only a held message's fields can be set"));
+            }
+            String path = BreakController.fieldPath(args.getExpression());
+            try {
+                Stop n = b.edit(thread, path, args.getValue());
+                SetExpressionResponse r = new SetExpressionResponse();
+                n.fields().stream().filter(f -> f.path().equals(path)).findFirst().ifPresentOrElse(f -> {
+                    r.setValue(f.value());
+                    r.setType(f.type());
+                }, () -> r.setValue(args.getValue()));
+                return r;
+            } catch (DebugException e) {
+                throw new CompletionException(fail("set " + path + ": " + e.getMessage()));
             }
         });
     }

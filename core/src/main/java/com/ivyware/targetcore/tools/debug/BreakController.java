@@ -228,6 +228,24 @@ public final class BreakController implements AutoCloseable {
         return n;
     }
 
+    /**
+     * The field of the pump's held message that {@code expression} names, for a Watch window or a
+     * hover (Visual Studio): a field path as the Fields scope shows it ({@code payload},
+     * {@code a/b}), with {@code .} accepted for {@code /}. Empty when nothing is held there or no
+     * field has that path.
+     */
+    public Optional<Field> field(long thread, String expression) {
+        Stop s = held.get(thread);
+        if (s == null || expression == null) return Optional.empty();
+        String path = fieldPath(expression);
+        return s.fields().stream().filter(f -> f.path().equals(path)).findFirst();
+    }
+
+    /** A watch expression as a field path: trimmed, {@code .} read as {@code /}. */
+    public static String fieldPath(String expression) {
+        return expression.strip().replace('.', '/');
+    }
+
     /** The value as DbgEdit takes it for a cell of {@code type}, from a legacy node. */
     static String wireValue(String type, String value) {
         return wireValue(type, value, false);
