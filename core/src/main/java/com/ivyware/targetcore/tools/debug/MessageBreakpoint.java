@@ -15,8 +15,9 @@ import java.util.regex.Pattern;
  * {@code <message>[@<hub address>]}, with an optional condition and hit condition.
  *
  * <ul>
- *   <li>{@code <message>} is a {@code P2Pmsg_} name the index knows (it stands for its wire
- *       literal), or a wire literal written as is or quoted ({@code "LanHello"}, {@code L"LanHello"}).
+ *   <li>{@code <message>} is a {@code P2Pmsg_} name or a C++23 {@code msg::} constant the index
+ *       knows (it stands for its wire literal), or a wire literal written as is or quoted
+ *       ({@code "LanHello"}, {@code L"LanHello"}, Calculator's {@code key}).
  *   <li>{@code @<hub>} limits it to dispatches on that hub's pumps (exact address).
  *   <li>The hit condition is {@code N} or {@code >= N} (from the Nth qualifying hit on),
  *       {@code > N}, {@code == N} (only the Nth), or {@code % N} (every Nth).
@@ -77,6 +78,15 @@ public final class MessageBreakpoint {
             }
             def = withLiteral.get();
             topic = def.wireLiteral();
+        } else if (message.contains("msg::")) {
+            String key = message.substring(message.lastIndexOf("msg::")); // web::msg::dispatch -> msg::dispatch
+            String wire = index == null ? null : index.wireOf(key);
+            if (wire == null) {
+                return failed(id, n, index == null
+                        ? message + ": no source index (set \"sourceRoots\"), so write the wire name instead"
+                        : message + " is not a msg:: constant in the indexed sources");
+            }
+            topic = wire;
         } else {
             topic = message;
         }

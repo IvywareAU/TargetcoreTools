@@ -21,6 +21,10 @@ import com.ivyware.targetcore.tools.index.Model.SourceLoc;
 import com.ivyware.targetcore.tools.index.Model.Span;
 import com.ivyware.targetcore.tools.index.Model.StructDef;
 import com.ivyware.targetcore.tools.index.Model.StructField;
+import com.ivyware.targetcore.tools.index.Model.Include;
+import com.ivyware.targetcore.tools.index.Model.TypeConstDef;
+import com.ivyware.targetcore.tools.index.Model.TypeForm;
+import com.ivyware.targetcore.tools.index.Model.TypeUse;
 import com.ivyware.targetcore.tools.index.Model.UseKind;
 import com.ivyware.targetcore.tools.index.Model.Warning;
 import com.ivyware.targetcore.tools.treesitter.CppLanguage;
@@ -33,7 +37,9 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -69,6 +75,17 @@ public final class CppFileScanner implements AutoCloseable {
             "^(?:L|u8|u|U)?\"((?:[^\"\\\\]|\\\\.)*)\"\\s*(?://.*|/\\*.*?\\*/\\s*)?$", Pattern.DOTALL);
     private static final Pattern NARROW_LITERAL = Pattern.compile(
             "^\"((?:[^\"\\\\]|\\\\.)*)\"\\s*(?://.*|/\\*.*?\\*/\\s*)?$", Pattern.DOTALL);
+    /** A C++23 message type reference: {@code msg::X}, {@code web::msg::X}, {@code ::web::msg::X}. */
+    private static final Pattern MSG_REF = Pattern.compile("^(?:::)?(?:[A-Za-z_]\\w*::)*msg::([A-Za-z_]\\w*)$");
+    /**
+     * C++23 calls that send a message, by the position of the argument naming its type:
+     * {@code send(dst, "topic", payload)}, and Calculator's {@code make_frame(src, dst, "topic", payload)}
+     * (src/hub/message.hpp), which builds a whole frame that the caller then delivers itself
+     * (calc_tree.cpp's "boot" and "press" come from outside the tree this way).
+     */
+    public static final Map<String, Integer> TOPIC_SEND_CALLS = Map.of("send", 1, "make_frame", 2);
+    /** The member a C++23 message's type is read from: {@code m.topic}, {@code msg->topic}. */
+    public static final String TOPIC_FIELD = "topic";
     private static final Pattern PRAGMA_PACK = Pattern.compile("#\\s*pragma\\s+pack\\s*\\(([^)]*)\\)");
 
     private final Parser parser;
@@ -85,8 +102,11 @@ public final class CppFileScanner implements AutoCloseable {
     /** A registered macro name found in the tree. {@code end} is the char offset after the name. */
     private record Occurrence(Spec spec, int start, int end, SourceLoc loc, String enclosingClass) {}
 
-    /** Walk context: the enclosing function and class of the nodes below. */
-    private record Ctx(String function, String cls) {}
+    /** Walk context: the enclosing function, class and namespace path ("" at global scope) of the nodes below. */
+    private record Ctx(String function, String cls, String ns) {}
+
+    /** A comparison that may test a dispatch subject; resolved after the walk (see {@link #resolvePending}). */
+    private record Pending(Node left, Node right, String op, String function) {}
 
     public FileScan scan(Path file, String text) {
         // UTF-16LE: tree-sitter byte offsets divided by two are Java char offsets, and point
@@ -96,6 +116,7 @@ public final class CppFileScanner implements AutoCloseable {
             Node root = tree.getRootNode();
             var st = new FileState(file, text);
             walk(root, st);
+            resolvePending(st);
             List<Span> entrySpans = st.buildMaps();
             List<IdUse> uses = new ArrayList<>(st.uses.size());
             for (IdUse u : st.uses) {
@@ -107,7 +128,8 @@ public final class CppFileScanner implements AutoCloseable {
                     List.copyOf(uses), List.copyOf(st.functions), List.copyOf(st.structs),
                     List.copyOf(st.fieldConsts),
                     st.accesses.stream().sorted(java.util.Comparator.comparingInt(RecordAccess::offset)).toList(),
-                    List.copyOf(st.methods));
+                    List.copyOf(st.methods), List.copyOf(st.includes), List.copyOf(st.typeConsts),
+                    st.typeUses.stream().sorted(java.util.Comparator.comparingInt(TypeUse::offset)).toList());
         }
     }
 
@@ -127,6 +149,12 @@ public final class CppFileScanner implements AutoCloseable {
         final List<FieldConstDef> fieldConsts = new ArrayList<>();
         final List<RecordAccess> accesses = new ArrayList<>();
         final List<MethodDecl> methods = new ArrayList<>();
+        final List<Include> includes = new ArrayList<>();
+        final List<TypeConstDef> typeConsts = new ArrayList<>();
+        final List<TypeUse> typeUses = new ArrayList<>();
+        /** "function\0subject" for each subject compared against a {@code msg::} constant. */
+        final Set<String> subjects = new HashSet<>();
+        final List<Pending> pending = new ArrayList<>();
 
         FileState(Path file, String text) {
             this.file = file;
@@ -361,7 +389,7 @@ public final class CppFileScanner implements AutoCloseable {
 
     private void walk(Node root, FileState st) {
         Deque<Ctx> ctx = new ArrayDeque<>();
-        ctx.push(new Ctx(null, null));
+        ctx.push(new Ctx(null, null, ""));
         try (TreeCursor c = root.walk()) {
             while (true) {
                 Node n = c.getCurrentNode();
@@ -373,18 +401,35 @@ public final class CppFileScanner implements AutoCloseable {
                         onDefine(n, st);
                         descend = false;
                     }
+                    case "preproc_include" -> {
+                        onInclude(n, st);
+                        descend = false;
+                    }
+                    case "namespace_definition" -> {
+                        Optional<Node> nsName = n.getChildByFieldName("name");
+                        if (nsName.isPresent()) {
+                            String nm = st.text(nsName.get()).replaceAll("\\s+", "");
+                            mine = new Ctx(here.function, here.cls, here.ns.isEmpty() ? nm : here.ns + "::" + nm);
+                        }
+                    }
                     case "preproc_function_def", "comment", "string_literal", "raw_string_literal",
                          "char_literal", "concatenated_string", "system_lib_string" -> descend = false;
                     case "class_specifier", "struct_specifier" -> {
                         String name = onClass(n, st);
-                        if (name != null) mine = new Ctx(here.function, name);
+                        if (name != null) mine = new Ctx(here.function, name, here.ns);
                     }
                     case "function_definition" -> {
                         FunctionDef fd = onFunction(n, st, here.cls);
-                        if (fd != null) mine = new Ctx(fd.qualifiedName(), here.cls);
+                        if (fd != null) mine = new Ctx(fd.qualifiedName(), here.cls, here.ns);
                     }
-                    case "declaration" -> onDeclaration(n, st);
-                    case "call_expression" -> onCall(n, st, here.function);
+                    case "declaration" -> onDeclaration(n, st, here.ns);
+                    case "call_expression" -> {
+                        onTopicSend(n, st, here.function);
+                        onLiteralArgs(n, st, here.function);
+                        onCall(n, st, here.function);
+                    }
+                    case "qualified_identifier" -> onQualified(n, st, here.function);
+                    case "binary_expression" -> onBinary(n, st, here.function);
                     default -> {
                         if (n.getChildCount() == 0) {
                             onLeaf(n, st, here.function);
@@ -521,7 +566,8 @@ public final class CppFileScanner implements AutoCloseable {
     }
 
     /** {@code [static] [const] P2PmsgID P2Pmsg_X = L"Wire";} defines a framework message ID. */
-    private static void onDeclaration(Node n, FileState st) {
+    private static void onDeclaration(Node n, FileState st, String ns) {
+        if (ns.equals("msg") || ns.endsWith("::msg")) onTypeConst(n, st, ns);
         Optional<Node> type = n.getChildByFieldName("type");
         if (type.isEmpty() || !st.text(type.get()).equals("P2PmsgID")) {
             return;
@@ -786,6 +832,205 @@ public final class CppFileScanner implements AutoCloseable {
             }
         }
         return null;
+    }
+
+    // ---- C++23 dialect ---------------------------------------------------------------------------
+
+    private static void onInclude(Node n, FileState st) {
+        Optional<Node> path = n.getChildByFieldName("path");
+        if (path.isEmpty()) return;
+        String t = st.text(path.get()).strip();
+        if (t.length() < 2) return;
+        boolean system = t.charAt(0) == '<';
+        st.includes.add(new Include(t.substring(1, t.length() - 1).strip(), system, st.loc(n)));
+    }
+
+    /** {@code inline constexpr std::string_view X = "Wire";} inside a namespace named msg. */
+    private static void onTypeConst(Node n, FileState st, String ns) {
+        Optional<Node> type = n.getChildByFieldName("type");
+        if (type.isEmpty()) return;
+        String t = st.text(type.get()).replaceAll("\\s+", "");
+        if (!t.equals("std::string_view") && !t.equals("::std::string_view") && !t.equals("string_view")) return;
+        String head = st.text.substring(st.start(n), type.get().getStartByte() / 2);
+        if (!head.matches("(?s).*\\bconstexpr\\b.*")) return;
+        for (Node d : n.getChildrenByFieldName("declarator")) {
+            if (!d.getType().equals("init_declarator")) continue;
+            Optional<Node> id = d.getChildByFieldName("declarator");
+            Optional<Node> value = d.getChildByFieldName("value");
+            if (id.isEmpty() || value.isEmpty() || !id.get().getType().equals("identifier")) continue;
+            Matcher m = NARROW_LITERAL.matcher(st.text(value.get()).strip());
+            if (!m.matches()) continue;
+            int row = id.get().getStartPoint().row();
+            st.typeConsts.add(new TypeConstDef(ns, st.text(id.get()), m.group(1), st.loc(id.get()), st.docComment(row)));
+        }
+    }
+
+    /** The constant name of a {@code msg::X} reference, or null. */
+    private static String msgRef(Node n, FileState st) {
+        Node x = unparen(n);
+        if (!x.getType().equals("qualified_identifier")) return null;
+        Optional<Node> name = x.getChildByFieldName("name");
+        if (name.isEmpty()) return null;
+        Matcher m = MSG_REF.matcher(st.text(x).replaceAll("\\s+", ""));
+        return m.matches() ? m.group(1) : null;
+    }
+
+    private static Node unparen(Node n) {
+        Node x = n;
+        while (x.getType().equals("parenthesized_expression") && x.getNamedChildCount() == 1) {
+            x = x.getNamedChild(0).orElseThrow();
+        }
+        return x;
+    }
+
+    private static boolean isTopic(Node n, FileState st) {
+        Node x = unparen(n);
+        return x.getType().equals("field_expression")
+                && x.getChildByFieldName("field").map(st::text).map(TOPIC_FIELD::equals).orElse(false);
+    }
+
+    /** The value of a single string literal operand, or null. */
+    private static String literalValue(Node n, FileState st) {
+        Node x = unparen(n);
+        if (!x.getType().equals("string_literal")) return null;
+        Matcher m = STRING_LITERAL.matcher(st.text(x).strip());
+        return m.matches() ? m.group(1) : null;
+    }
+
+    private static String binaryOp(Node n, FileState st) {
+        return n.getChildByFieldName("operator").map(st::text).orElse("");
+    }
+
+    /** {@code msg::X} anywhere: a comparison, a call argument (send) or another use. */
+    private static void onQualified(Node n, FileState st, String function) {
+        if (n.getParent().map(p -> p.getType().equals("qualified_identifier")).orElse(false)) return;
+        String name = msgRef(n, st);
+        if (name == null) return;
+        // Climb through parentheses and the branches (not the condition) of a ?: expression.
+        Node cur = n;
+        Node p = n.getParent().orElse(null);
+        while (p != null && (p.getType().equals("parenthesized_expression")
+                || (p.getType().equals("conditional_expression") && !isCondition(p, cur)))) {
+            cur = p;
+            p = p.getParent().orElse(null);
+        }
+        UseKind kind = UseKind.USE;
+        String op = "";
+        String subject = "";
+        if (p != null) {
+            switch (p.getType()) {
+                case "binary_expression" -> {
+                    String o = binaryOp(p, st);
+                    if (o.equals("==") || o.equals("!=")) {
+                        kind = UseKind.COMPARE;
+                        op = o;
+                        Node left = p.getChildByFieldName("left").orElse(null);
+                        Node right = p.getChildByFieldName("right").orElse(null);
+                        Node other = left != null && left.equals(cur) ? right : left;
+                        if (other != null) {
+                            subject = st.text(other).strip();
+                            st.subjects.add(function + "\0" + subject);
+                        }
+                    }
+                }
+                case "argument_list" -> kind = UseKind.SEND;
+                case "initializer_list" -> {
+                    if (p.getParent().map(g -> g.getType().equals("argument_list")).orElse(false)) kind = UseKind.SEND;
+                }
+                default -> { }
+            }
+        }
+        st.typeUses.add(new TypeUse(st.text(n), TypeForm.CONSTANT, "msg::" + name, kind, op, subject,
+                st.loc(n), st.start(n), function, false));
+    }
+
+    private static boolean isCondition(Node conditional, Node child) {
+        return conditional.getChildByFieldName("condition").map(c -> c.equals(child)).orElse(false);
+    }
+
+    /**
+     * {@code m.topic == "key"} (literal) and {@code m.topic != topic_} (dynamic). Comparisons of
+     * other operands are kept pending: they count when the operand is a subject the same function
+     * compares against a {@code msg::} constant ({@code type} in tools/web).
+     */
+    private static void onBinary(Node n, FileState st, String function) {
+        String op = binaryOp(n, st);
+        if (!op.equals("==") && !op.equals("!=")) return;
+        Node left = n.getChildByFieldName("left").orElse(null);
+        Node right = n.getChildByFieldName("right").orElse(null);
+        if (left == null || right == null) return;
+        if (msgRef(left, st) != null || msgRef(right, st) != null) return; // onQualified records it
+        boolean lt = isTopic(left, st);
+        boolean rt = isTopic(right, st);
+        if (lt || rt) {
+            Node subject = lt ? left : right;
+            addTest(subject, lt ? right : left, op, st, function);
+            return;
+        }
+        st.pending.add(new Pending(left, right, op, function));
+    }
+
+    private static void resolvePending(FileState st) {
+        for (Pending p : st.pending) {
+            String l = st.text(p.left()).strip();
+            String r = st.text(p.right()).strip();
+            if (st.subjects.contains(p.function() + "\0" + l)) {
+                addTest(p.left(), p.right(), p.op(), st, p.function());
+            } else if (st.subjects.contains(p.function() + "\0" + r)) {
+                addTest(p.right(), p.left(), p.op(), st, p.function());
+            }
+        }
+    }
+
+    /** A comparison of a dispatch subject against {@code other}: a literal type or a dynamic one. */
+    private static void addTest(Node subject, Node other, String op, FileState st, String function) {
+        String subj = st.text(subject).strip();
+        String lit = literalValue(other, st);
+        Node o = unparen(other);
+        if (lit != null) {
+            st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.COMPARE, op, subj,
+                    st.loc(o), st.start(o), function, true));
+        } else {
+            String t = st.text(o).strip();
+            st.typeUses.add(new TypeUse(t, TypeForm.DYNAMIC, t, UseKind.COMPARE, op, subj,
+                    st.loc(o), st.start(o), function, true));
+        }
+    }
+
+    /** {@code send(dst, "topic", payload)} or {@code make_frame(src, dst, "topic", payload)}: a C++23 send with a literal type. */
+    private static void onTopicSend(Node call, FileState st, String function) {
+        Integer at = TOPIC_SEND_CALLS.get(calleeName(call, st));
+        if (at == null) return;
+        Optional<Node> args = call.getChildByFieldName("arguments");
+        if (args.isEmpty()) return;
+        List<Node> a = args.get().getNamedChildren().stream().filter(x -> !x.getType().equals("comment")).toList();
+        if (a.size() <= at) return;
+        String lit = literalValue(a.get(at), st);
+        if (lit == null) return;
+        Node o = unparen(a.get(at));
+        st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.SEND, "", "",
+                st.loc(o), st.start(o), function, true));
+    }
+
+    /**
+     * Every other string literal passed to a call ({@code make_frame("shell", a, "press", "")}'s
+     * "shell", {@code make_unique<leaf_hub>(p, "seg")}) as a LITERAL USE candidate. Most are not types: the
+     * index keeps one only when its value is the wire name of a constant or of a literal type
+     * compared or sent elsewhere ({@link Index}), where it may be a send the scanner can't see.
+     */
+    private static void onLiteralArgs(Node call, FileState st, String function) {
+        Optional<Node> args = call.getChildByFieldName("arguments");
+        if (args.isEmpty()) return;
+        Integer topicAt = TOPIC_SEND_CALLS.get(calleeName(call, st));
+        List<Node> a = args.get().getNamedChildren().stream().filter(x -> !x.getType().equals("comment")).toList();
+        for (int i = 0; i < a.size(); i++) {
+            if (topicAt != null && i == topicAt) continue; // onTopicSend records it as a SEND
+            String lit = literalValue(a.get(i), st);
+            if (lit == null) continue;
+            Node o = unparen(a.get(i));
+            st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.USE, "", "",
+                    st.loc(o), st.start(o), function, true));
+        }
     }
 
     /** A macro argument list read from source text. {@code end} is the offset after ')'. */

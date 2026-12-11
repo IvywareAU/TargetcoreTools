@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <!-- The visible Debug menu is the debugger's (guidVSDebugGroup:IDM_DEBUG_MENU), not the
+       shell's IDM_VS_MENU_DEBUG: a group under the latter never shows (checked in VS 2026). -->
+  <Extern href="vsdebugguids.h" />
+  <Extern href="VSDbgCmd.h" />
+
+  <Commands package="guidTargetcorePackage">
+    <Groups>
+      <Group guid="guidTargetcoreCmdSet" id="DebugMenuGroup" priority="0x0310">
+        <Parent guid="guidVSDebugGroup" id="IDM_DEBUG_MENU" />
+      </Group>
+      <!-- Phase 6 step 2: on the C/C++ editor's context menu. -->
+      <Group guid="guidTargetcoreCmdSet" id="EditorContextGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN" />
+      </Group>
+    </Groups>
+    <Buttons>
+      <Button guid="guidTargetcoreCmdSet" id="cmdidAttachNode" priority="0x0100" type="Button">
+        <Parent guid="guidTargetcoreCmdSet" id="DebugMenuGroup" />
+        <Strings>
+          <ButtonText>Attach to TargetCore Node...</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidTargetcoreCmdSet" id="cmdidFindHandlers" priority="0x0100" type="Button">
+        <Parent guid="guidTargetcoreCmdSet" id="EditorContextGroup" />
+        <Strings>
+          <ButtonText>Find TargetCore Handlers</ButtonText>
+          <CanonicalName>TargetCore.FindHandlers</CanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidTargetcoreCmdSet" id="cmdidFindSenders" priority="0x0101" type="Button">
+        <Parent guid="guidTargetcoreCmdSet" id="EditorContextGroup" />
+        <Strings>
+          <ButtonText>Find TargetCore Senders</ButtonText>
+          <CanonicalName>TargetCore.FindSenders</CanonicalName>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <Symbols>
+    <GuidSymbol name="guidTargetcorePackage" value="{e91c1db9-e844-40e9-882a-38652cd15924}" />
+    <GuidSymbol name="guidTargetcoreCmdSet" value="{3b9db758-580d-452d-8a67-879d97f791c7}">
+      <IDSymbol name="DebugMenuGroup" value="0x1020" />
+      <IDSymbol name="cmdidAttachNode" value="0x0100" />
+      <IDSymbol name="EditorContextGroup" value="0x1021" />
+      <IDSymbol name="cmdidFindHandlers" value="0x0101" />
+      <IDSymbol name="cmdidFindSenders" value="0x0102" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

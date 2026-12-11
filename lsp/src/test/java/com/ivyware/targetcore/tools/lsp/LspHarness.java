@@ -2,8 +2,6 @@ package com.ivyware.targetcore.tools.lsp;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -30,22 +28,32 @@ import org.eclipse.lsp4j.services.LanguageServer;
 final class LspHarness implements AutoCloseable {
     final TargetcoreLanguageServer server;
     final LanguageServer proxy;
+    /** The same proxy, typed with the server's own requests ({@code targetcore/...}). */
+    final Server remote;
+
+    /** LanguageServer plus the requests only this server answers. */
+    interface Server extends LanguageServer {
+        @org.eclipse.lsp4j.jsonrpc.services.JsonRequest("targetcore/sites")
+        CompletableFuture<com.google.gson.JsonObject> sites(com.google.gson.JsonObject params);
+    }
     final RecordingClient client = new RecordingClient();
     final InitializeResult init;
 
     LspHarness(List<Path> folders, List<Path> extraRoots, TargetcoreLanguageServer.LinkOpener links) throws Exception {
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         server = links == null ? new TargetcoreLanguageServer(System.err, code -> { })
                                : new TargetcoreLanguageServer(System.err, code -> { }, links);
         var sl = LSPLauncher.createServerLauncher(server, serverIn, serverOut);
         server.connect(sl.getRemoteProxy());
         sl.startListening();
-        var cl = LSPLauncher.createClientLauncher(client, clientIn, clientOut);
+        var cl = org.eclipse.lsp4j.jsonrpc.Launcher.createLauncher(client, Server.class, clientIn, clientOut);
         cl.startListening();
-        proxy = cl.getRemoteProxy();
+        remote = cl.getRemoteProxy();
+        proxy = remote;
 
         InitializeParams p = new InitializeParams();
         p.setWorkspaceFolders(folders.stream()

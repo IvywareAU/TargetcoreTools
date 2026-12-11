@@ -3,6 +3,7 @@ package com.ivyware.targetcore.tools.query;
 import com.ivyware.targetcore.tools.index.CppFileScanner;
 import com.ivyware.targetcore.tools.index.Index;
 import com.ivyware.targetcore.tools.index.Indexer;
+import com.ivyware.targetcore.tools.index.Model.ClassDecl;
 import com.ivyware.targetcore.tools.index.Model.FunctionDef;
 import com.ivyware.targetcore.tools.index.Model.IdUse;
 import com.ivyware.targetcore.tools.index.Model.MapDef;
@@ -98,6 +99,9 @@ public final class Editing {
      * @throws IllegalArgumentException if the ID is unknown or the new name is not usable
      */
     public RenameResult rename(String id, String newName) {
+        if (MessageInfo.isCpp23Symbol(id)) {
+            throw new IllegalArgumentException("renaming C++23 message types (" + id + ") is not supported");
+        }
         if (!info.isKnown(id)) throw new IllegalArgumentException(id + " is not a known message ID");
         if (!IDENT.matcher(newName).matches()) throw new IllegalArgumentException("'" + newName + "' is not a C++ identifier");
         if (!newName.startsWith(CppFileScanner.ID_PREFIX)) {
@@ -215,6 +219,39 @@ public final class Editing {
         return out;
     }
 
+    /**
+     * C++23 (PLAN-CPP23.md N3): a lens above each hub class defined in {@code file}, with how many
+     * live hubs of that class the attached node's {@code tree} lists. Empty until a tree is seen.
+     */
+    public List<Lens> hubLenses(Path file, LiveStats live) {
+        if (live == null || !live.hasTree()) return List.of();
+        List<Lens> out = new ArrayList<>();
+        for (ClassDecl c : index.classes()) {
+            if (!c.loc().file().equals(file) || !isHubClass(c)) continue;
+            int n = live.instances(c.name()).orElse(0);
+            out.add(new Lens(c.loc(), c.name(), n + (n == 1 ? " live hub" : " live hubs")
+                    + " of " + live.treeHubs() + " in the tree"));
+        }
+        return out;
+    }
+
+    /** True when the class derives, through classes in the index, from {@code targetcore::hub}. */
+    public boolean isHubClass(ClassDecl c) {
+        Set<String> seen = new HashSet<>();
+        List<ClassDecl> todo = new ArrayList<>(List.of(c));
+        while (!todo.isEmpty()) {
+            ClassDecl k = todo.removeLast();
+            if (!seen.add(k.name())) continue;
+            for (String base : k.bases()) {
+                String b = base.strip();
+                if (b.equals("targetcore::hub") || b.equals("hub") && !k.name().equals("hub")) return true;
+                String last = b.contains("::") ? b.substring(b.lastIndexOf("::") + 2) : b;
+                index.classNamed(last).ifPresent(todo::add);
+            }
+        }
+        return false;
+    }
+
     /** Send sites of the ID and its wire twins. */
     public int senderCount(String id) {
         int n = 0;
@@ -265,7 +302,10 @@ public final class Editing {
                 .append(LiveStats.RATE_WINDOW.toSeconds()).append(" s\n\n");
         for (String hub : t.hubs()) {
             b.append("- dispatched at `").append(hub).append("`")
-                    .append(live.queueDepth(hub).map(q -> ", queue depth " + q).orElse("")).append("\n");
+                    .append(live.queueDepth(hub).map(q -> ", queue depth " + q).orElse(""))
+                    .append(t.hubs().size() > 1 && t.perHub().containsKey(hub)
+                            ? ", " + t.perHub().get(hub) + (t.perHub().get(hub) == 1 ? " time" : " times") : "")
+                    .append("\n");
         }
         if (live.dropped() > 0) b.append("\n_").append(live.dropped()).append(" traffic records dropped by the node; counts are low._\n");
         return b.toString();
@@ -281,10 +321,25 @@ public final class Editing {
             if (u.kind() != UseKind.SEND || !info.isKnown(u.name())) continue;
             topicStats(u.name(), live).filter(s -> !s.hubs().isEmpty()).ifPresent(s -> out.add(new Hint(
                     new SourceLoc(file, u.loc().line(), u.loc().column() + u.name().length()),
-                    "→ " + String.join(", ", s.hubs()))));
+                    hubsLabel(s.hubs()))));
+        }
+        // C++23 sends: set_root(msg::X), send(dst, "topic", ...).
+        for (Index.TypeSite t : index.typeSitesIn(file)) {
+            if (t.use().kind() != UseKind.SEND || t.wire() == null) continue;
+            live.of(t.wire()).filter(s -> !s.hubs().isEmpty()).ifPresent(s -> out.add(new Hint(
+                    new SourceLoc(file, t.use().loc().line(), t.use().loc().column() + t.use().text().length()),
+                    hubsLabel(s.hubs()))));
         }
         return out;
     }
+
+    /** The hint's label: up to {@link #HINT_HUBS} hubs, then how many more. */
+    static String hubsLabel(List<String> hubs) {
+        if (hubs.size() <= HINT_HUBS) return "→ " + String.join(", ", hubs);
+        return "→ " + String.join(", ", hubs.subList(0, HINT_HUBS)) + " +" + (hubs.size() - HINT_HUBS) + " more";
+    }
+
+    static final int HINT_HUBS = 3;
 
     private static String rate(double perSecond) {
         return perSecond >= 10 ? String.format(Locale.ROOT, "%.0f/s", perSecond)

@@ -14,5 +14,12 @@ out/
 # VS Code extension
 vscode/node_modules/
 vscode/out/
+# Built packages only: a bare *.vsix would also match the folder
+# vsix/TargetcoreTools.Vsix (core.ignorecase) and hide its sources.
 *.vsix
+!vsix/TargetcoreTools.Vsix/
 vscode/server/
+
+# Visual Studio extension
+vsix/**/bin/
+vsix/**/obj/

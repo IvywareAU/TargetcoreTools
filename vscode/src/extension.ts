@@ -112,8 +112,45 @@ async function liveAttach(): Promise<void> {
   }
 }
 
+// The C++23 attach agent serves \\.\pipe\kgn-attach-<pid> (Windows). Lists those pipes with each
+// process's image name and returns the chosen PID, for ${command:targetcoreTools.pickKgnAttachProcess}.
+async function pickKgnAttachProcess(): Promise<string | undefined> {
+  if (process.platform !== 'win32') {
+    void vscode.window.showErrorMessage('kgn-attach pipes exist on Windows only.');
+    return undefined;
+  }
+  let pids: string[];
+  try {
+    pids = fs.readdirSync('\\\\.\\pipe\\')
+      .filter((n) => /^kgn-attach-\d+$/.test(n))
+      .map((n) => n.substring('kgn-attach-'.length));
+  } catch (e) {
+    void vscode.window.showErrorMessage(`Cannot list named pipes: ${e}`);
+    return undefined;
+  }
+  if (pids.length === 0) {
+    void vscode.window.showWarningMessage('No running program serves kgn-attach (no \\\\.\\pipe\\kgn-attach-<pid>).');
+    return undefined;
+  }
+  const names = new Map<string, string>();
+  try {
+    const out = require('child_process').execFileSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8' }) as string;
+    for (const line of out.split(/\r?\n/)) {
+      const cols = line.split('","').map((c) => c.replace(/^"|"$/g, ''));
+      if (cols.length > 1) names.set(cols[1], cols[0]);
+    }
+  } catch {
+    // names are a convenience; the PIDs alone still work
+  }
+  const pick = await vscode.window.showQuickPick(
+    pids.map((pid) => ({ label: names.get(pid) ?? `pid ${pid}`, description: `pid ${pid}`, pid })),
+    { placeHolder: 'Attach to which program serving kgn-attach?' });
+  return pick?.pid;
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(
+    vscode.commands.registerCommand('targetcoreTools.pickKgnAttachProcess', pickKgnAttachProcess),
     vscode.commands.registerCommand('targetcore.showReferences', showReferences),
     vscode.commands.registerCommand('targetcoreTools.liveAttach', liveAttach),
     vscode.commands.registerCommand('targetcoreTools.liveDetach', async () => {

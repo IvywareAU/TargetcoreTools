@@ -33,6 +33,10 @@
       {
         "command": "targetcoreTools.liveDetach",
         "title": "TargetCore: Detach Live Figures"
+      },
+      {
+        "command": "targetcoreTools.pickKgnAttachProcess",
+        "title": "TargetCore: Pick a Process Serving kgn-attach"
       }
     ],
     "configuration": {
@@ -70,11 +74,6 @@
         ],
         "configurationAttributes": {
           "attach": {
-            "required": [
-              "port",
-              "address",
-              "nodePublicKey"
-            ],
             "properties": {
               "host": {
                 "type": "string",
@@ -83,15 +82,15 @@
               },
               "port": {
                 "type": "number",
-                "description": "The node's P2P_DEBUG_HUB_PORT (1-32767)."
+                "description": "The node's P2P_DEBUG_HUB_PORT (1-32767). (Legacy TCP attach; not used with pid or pipe.)"
               },
               "address": {
                 "type": "string",
-                "description": "The debug hub's address, e.g. AlexTest.Debug (P2P_DEBUG_HUB_ADDR, default <exe>.Debug)."
+                "description": "The debug hub's address, e.g. AlexTest.Debug (P2P_DEBUG_HUB_ADDR, default <exe>.Debug). (Legacy TCP attach; not used with pid or pipe.)"
               },
               "nodePublicKey": {
                 "type": "string",
-                "description": "The node's debug.key.pub (in its P2P_DEBUG_HUB_SEC folder). The adapter trusts this key only."
+                "description": "The node's debug.key.pub (in its P2P_DEBUG_HUB_SEC folder). The adapter trusts this key only. (Legacy TCP attach; not used with pid or pipe.)"
               },
               "sourceRoots": {
                 "type": "array",
@@ -107,6 +106,25 @@
                 "type": "string",
                 "default": "C:\\_Dev\\_ClaudeCode\\MSCS\\bin\\Debug64",
                 "description": "Folder with Targetcore.dll and Msgcore.dll from one build."
+              },
+              "pid": {
+                "type": [
+                  "number",
+                  "string"
+                ],
+                "description": "Attach to a C++23 program's kgn-attach pipe (\\\\.\\pipe\\kgn-attach-<pid>) by process ID. Observe only: hubs as threads, the program's published traffic, 'follow <topic>' in the debug console. Use ${command:targetcoreTools.pickKgnAttachProcess} to choose from the programs serving one."
+              },
+              "pipe": {
+                "type": "string",
+                "description": "Attach to a C++23 program's kgn-attach pipe by name (no \\\\.\\pipe\\ prefix), for a program started with KGN_ATTACH=<name>."
+              },
+              "socket": {
+                "type": "string",
+                "description": "Attach to a C++23 program's kgn-attach Unix-domain socket (Linux): $XDG_RUNTIME_DIR/kgn-attach-<pid>, or the path KGN_ATTACH names. A program that never calls attach::agent::serve() serves one when started with KGN_ATTACH set (kgn-attach 2, libtargetcore attach-v2)."
+              },
+              "tcp": {
+                "type": "string",
+                "description": "host:port of a TCP forward to a C++23 program's kgn-attach socket on another machine, e.g. after `ssh -L 127.0.0.1:7791:/run/user/1000/kgn-attach-1234 host`: \"127.0.0.1:7791\". The agent never listens on TCP itself."
               }
             }
           }
@@ -138,6 +156,16 @@
               "sourceRoots": [
                 "^\"\\${workspaceFolder}\""
               ]
+            }
+          },
+          {
+            "label": "TargetCore: Attach to C++23 program (kgn-attach pipe)",
+            "description": "Observe a running C++23 program that serves targetcore::attach::agent, such as calculator.exe",
+            "body": {
+              "type": "targetcore",
+              "request": "attach",
+              "name": "Attach to C++23 program",
+              "pid": "^\"\\${command:targetcoreTools.pickKgnAttachProcess}\""
             }
           }
         ]

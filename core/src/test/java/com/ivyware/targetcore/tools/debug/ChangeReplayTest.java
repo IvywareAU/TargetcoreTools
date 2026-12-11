@@ -35,6 +35,8 @@ class ChangeReplayTest {
         assertEquals("680069000000", BreakController.wireValue("blob", "\"hi\""), "UTF-16LE with its NUL");
         assertEquals("0a0b", BreakController.wireValue("blob", "0x0a0b"));
         assertEquals("0a0b", BreakController.wireValue("blob", "0a 0b"));
+        assertEquals("67006100740065002d0031000000", BreakController.wireValue("blob", "14 bytes 67006100740065002d0031000000"),
+                "the value as the Variables view shows it, which VS puts in the edit box");
         assertEquals("say \"x\"", BreakController.wireValue("wstr", "\"say \\\"x\\\"\""));
         assertEquals("42", BreakController.wireValue("int32", " 42 "));
     }
@@ -102,6 +104,37 @@ class ChangeReplayTest {
     }
 
     @Test
+    void injectAgainRepostsAMessageSeenWhileWatching() throws Exception {
+        FakeDebugLink legacy = new FakeDebugLink();
+        DebugSession lan = new DebugSession(legacy, null);
+        lan.attach();
+        new DebugConsole(lan).evaluate("watch on", IGNORE);
+        assertEquals("DbgWatch 1", legacy.requests.getLast(), "a legacy node is watched without images");
+
+        FakeDebugLink link = new FakeDebugLink() {
+            @Override
+            public boolean isCpp23() {
+                return true;  // a C++23 agent with the same caps
+            }
+        };
+        DebugSession session = new DebugSession(link, null);
+        session.attach();
+        DebugConsole console = new DebugConsole(session);
+        assertTrue(console.evaluate("inject again LanHello", IGNORE).startsWith("no delivered message LanHello"));
+        console.evaluate("watch on", IGNORE);
+        assertEquals("DbgWatch 2", link.requests.getLast(), "a C++23 program that injects is watched with images");
+        link.push(FakeDebugLink.msg(1, "Lan.P", "route", "LanHello", "", "aa"),
+                FakeDebugLink.msg(2, "Lan.P.Web", "dispatch", "LanHello", "corr:int32=1", "0102"),
+                FakeDebugLink.msg(3, "Lan", "inline", "LanBye", "", ""));
+        AlexTestNode.waitFor(() -> session.recentTraffic().size() == 3, 5, "three records seen");
+        assertEquals("injected #2 LanHello again into Lan.P.Web", console.evaluate("inject again LanHello", IGNORE));
+        assertEquals("injected #2 LanHello again into Lan", console.evaluate("inject again 2 to Lan", IGNORE));
+        assertTrue(console.evaluate("inject again LanBye", IGNORE).contains("without its image"));
+        assertEquals(List.of("inject\timage\tLan.P.Web\t\t\t\t0102", "inject\timage\tLan\t\t\t\t0102"),
+                link.injected.stream().map(Record::toString).toList());
+    }
+
+    @Test
     void recordThenReplay() throws Exception {
         FakeDebugLink link = new FakeDebugLink();
         DebugSession session = new DebugSession(link, null);
@@ -153,7 +186,12 @@ class ChangeReplayTest {
         assertEquals(List.of("inject\timage\tLan.P.Web\t\t\t\t0102", "inject\timage\tLan.P.Web\t\t\t\t0304",
                         "inject\timage\tLan\t\t\t\t05"),
                 link.injected.stream().map(Record::toString).toList());
-        assertEquals(2, gaps.size(), "a gap before each message after the first");
+        // One sleep per positive gap between replayed messages: two recorded in the same
+        // millisecond (messages 2 and 4 arrive in one batch) have none.
+        List<Long> at = entries.stream().filter(TraceFile.Entry::replayable).map(TraceFile.Entry::atMs).toList();
+        long positive = java.util.stream.IntStream.range(1, at.size()).filter(i -> at.get(i) > at.get(i - 1)).count();
+        assertTrue(positive >= 1, "message 5 was recorded after a wait: " + at);
+        assertEquals(positive, gaps.size(), "a sleep before each message recorded later than the one before: " + at);
         assertTrue(gaps.stream().allMatch(g -> g >= 0 && g <= TraceFile.MAX_GAP_MS), gaps.toString());
 
         link.injected.clear();

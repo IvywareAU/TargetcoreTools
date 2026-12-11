@@ -10,6 +10,7 @@ import com.ivyware.targetcore.tools.debug.DebugSession.DebugException;
 import com.ivyware.targetcore.tools.index.Index;
 import com.ivyware.targetcore.tools.live.LiveLink;
 import com.ivyware.targetcore.tools.live.LiveStats;
+import com.ivyware.targetcore.tools.query.ContainerCheck;
 import com.ivyware.targetcore.tools.query.Diagnostics;
 import com.ivyware.targetcore.tools.query.Diagnostics.Diagnostic;
 import com.ivyware.targetcore.tools.query.Editing;
@@ -57,6 +58,7 @@ import org.eclipse.lsp4j.RenameParams;
 import org.eclipse.lsp4j.TextEdit;
 import org.eclipse.lsp4j.WorkspaceEdit;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 import org.eclipse.lsp4j.jsonrpc.messages.Either3;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
@@ -128,6 +130,10 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     private final Map<Path, List<Diagnostic>> published = new HashMap<>();
     private volatile LiveLink live;
     private volatile long lastRefresh;
+    /** N2: the container_check helper, or null when none is configured. */
+    private volatile ContainerCheck containers;
+    /** Container diagnostics last published, per .mki file (guarded by itself). */
+    private final Map<Path, List<Diagnostic>> containerPublished = new HashMap<>();
 
     /** @param exit called by the {@code exit} notification with the process exit code */
     public TargetcoreLanguageServer(PrintStream log, IntConsumer exit) {
@@ -159,6 +165,16 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         workspace.start().exceptionally(e -> {
             info("indexing failed: " + e);
             return null;
+        });
+        String helper = params.getInitializationOptions() instanceof JsonObject o && o.get("containerCheck") != null
+                && o.get("containerCheck").isJsonPrimitive() ? o.get("containerCheck").getAsString() : null;
+        containers = ContainerCheck.configured(helper).orElse(null);
+        clientReady.thenRunAsync(() -> {
+            if (containers == null) {
+                info("container checks off: no container_check helper (" + ContainerCheck.PROPERTY + ")");
+            } else {
+                checkContainers(ContainerCheck.find(roots));
+            }
         });
 
         ServerCapabilities caps = new ServerCapabilities();
@@ -246,12 +262,17 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     private final TextDocumentService documents = new TextDocumentService() {
         @Override
         public void didOpen(DidOpenTextDocumentParams p) {
+            Path f = Positions.path(p.getTextDocument().getUri());
+            if (ContainerCheck.isImage(f)) {
+                checkContainersAsync(List.of(f));
+                return;
+            }
             workspace.update(Positions.path(p.getTextDocument().getUri()), p.getTextDocument().getText());
         }
 
         @Override
         public void didChange(DidChangeTextDocumentParams p) {
-            if (p.getContentChanges().isEmpty()) return;
+            if (p.getContentChanges().isEmpty() || ContainerCheck.isImage(Positions.path(p.getTextDocument().getUri()))) return;
             // Full sync: the last change holds the whole text.
             workspace.update(Positions.path(p.getTextDocument().getUri()), p.getContentChanges().getLast().getText());
         }
@@ -263,14 +284,16 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
 
         @Override
         public void didSave(DidSaveTextDocumentParams p) {
-            // Buffers are already indexed through didChange.
+            // Buffers are already indexed through didChange. A container is checked as saved.
+            Path f = Positions.path(p.getTextDocument().getUri());
+            if (ContainerCheck.isImage(f)) checkContainersAsync(List.of(f));
         }
 
         @Override
         public CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> definition(DefinitionParams p) {
             return CompletableFuture.supplyAsync(() -> {
                 List<Location> out = new ArrayList<>();
-                at(p).ifPresent(a -> a.info().definitions(a.id()).forEach(d -> out.add(Positions.location(d.loc(), d.macroName()))));
+                at(p).ifPresent(a -> a.info().definitionSites(a.id()).forEach(d -> out.add(Positions.location(d.loc(), d.name()))));
                 return Either.forLeft(out);
             });
         }
@@ -294,7 +317,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                 LiveLink l = live;
                 if (l != null) text += new Editing(a.info()).liveHover(a.id(), l.stats(), nodeLabel(l));
                 Hover h = new Hover(new MarkupContent(MarkupKind.MARKDOWN, text));
-                h.setRange(Positions.range(a.occurrence().loc(), a.id()));
+                h.setRange(Positions.range(a.occurrence().loc(), a.occurrence().text()));
                 return h;
             }).orElse(null));
         }
@@ -325,6 +348,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         @Override
         public CompletableFuture<Either3<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>> prepareRename(PrepareRenameParams p) {
             return CompletableFuture.supplyAsync(() -> at(p)
+                    .filter(a -> !MessageInfo.isCpp23Symbol(a.id())) // C++23 types are not renamed (N1)
                     .map(a -> Either3.<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>forSecond(
                             new PrepareRenameResult(Positions.range(a.occurrence().loc(), a.id()), a.id())))
                     .orElse(null));
@@ -367,6 +391,10 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                         Command cmd = new Command(lens.title(), SHOW_REFERENCES,
                                 List.of(Positions.uri(file), range.getStart(), refs));
                         out.add(new CodeLens(range, cmd, null));
+                    }
+                    // C++23 hub classes: live hubs per class (a label; the command does nothing).
+                    for (Editing.Lens lens : new Editing(mi).hubLenses(file, l == null ? null : l.stats())) {
+                        out.add(new CodeLens(Positions.range(lens.loc(), ""), new Command(lens.title(), ""), null));
                     }
                 });
                 return out;
@@ -432,6 +460,38 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         });
     }
 
+    private void checkContainersAsync(List<Path> files) {
+        if (containers != null) CompletableFuture.runAsync(() -> checkContainers(files));
+    }
+
+    /** Runs container_check over the files and publishes each one whose verdict changed. */
+    private void checkContainers(List<Path> files) {
+        ContainerCheck cc = containers;
+        LanguageClient c = client;
+        if (cc == null || c == null || files.isEmpty()) return;
+        Map<Path, ContainerCheck.Verdict> verdicts;
+        try {
+            verdicts = cc.check(files);
+        } catch (java.io.IOException e) {
+            info("container_check failed: " + e.getMessage());
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        synchronized (containerPublished) {
+            for (Path f : files) {
+                ContainerCheck.Verdict v = verdicts.get(f);
+                List<Diagnostic> d = v == null ? List.of() : ContainerCheck.diagnostic(f, v).map(List::of).orElse(List.of());
+                if (d.equals(containerPublished.getOrDefault(f, List.of()))) continue;
+                if (d.isEmpty()) containerPublished.remove(f);
+                else containerPublished.put(f, d);
+                c.publishDiagnostics(new PublishDiagnosticsParams(Positions.uri(f), d.stream().map(TargetcoreLanguageServer::toLsp).toList()));
+            }
+        }
+        info("container_check: " + verdicts.size() + " file(s), " + verdicts.values().stream().filter(ContainerCheck.Verdict::refused).count() + " refused");
+    }
+
     static org.eclipse.lsp4j.Diagnostic toLsp(Diagnostic d) {
         var out = new org.eclipse.lsp4j.Diagnostic(Positions.range(d.loc(), "x".repeat(d.length())), d.message(),
                 switch (d.severity()) {
@@ -478,7 +538,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                         if (c != null) c.showMessage(new MessageParams(MessageType.Warning, "TargetCore live link lost"));
                     });
                     live = l;
-                    String msg = "live: attached to " + nodeLabel(l) + " (" + args.host() + ":" + args.port() + ")";
+                    String msg = "live: attached to " + nodeLabel(l) + " (" + args.target() + ")";
                     info(msg);
                     refreshLive(true);
                     return msg;
@@ -532,6 +592,57 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         return live;
     }
 
+    /** {@code targetcore/sites} parameters: a position on a message symbol and the side wanted. */
+    public static final class SitesParams extends TextDocumentPositionParams {
+        /** {@code handlers} or {@code senders}. */
+        public String kind;
+    }
+
+    /** One handler or sender: where it is, the text there, and whether it names a wire twin. */
+    public static final class Site {
+        public Location location;
+        public String name;
+        public String kind;
+        public boolean sameWire;
+    }
+
+    /** {@code targetcore/sites} result: the symbol at the position and its sites (empty off a message). */
+    public static final class SitesResult {
+        public String symbol;
+        public List<Site> sites = new ArrayList<>();
+    }
+
+    /**
+     * {@code targetcore/sites}: the handlers or the senders of the message at a position. Visual
+     * Studio's extension asks it for Find Handlers / Find Senders, since a reference list does not
+     * say which is which.
+     */
+    @JsonRequest("targetcore/sites")
+    public CompletableFuture<SitesResult> sites(SitesParams p) {
+        return CompletableFuture.supplyAsync(() -> {
+            MessageInfo.Side side;
+            try {
+                side = MessageInfo.Side.valueOf(String.valueOf(p.kind).toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new ResponseErrorException(new ResponseError(ResponseErrorCode.InvalidParams,
+                        "kind is handlers or senders, not " + p.kind, null));
+            }
+            SitesResult out = new SitesResult();
+            at(p).ifPresent(a -> {
+                out.symbol = a.id();
+                for (Reference r : a.info().sites(a.id(), side)) {
+                    Site s = new Site();
+                    s.location = Positions.location(r.loc(), r.name());
+                    s.name = r.name();
+                    s.kind = r.kind().name().toLowerCase(java.util.Locale.ROOT);
+                    s.sameWire = r.sameWire();
+                    out.sites.add(s);
+                }
+            });
+            return out;
+        });
+    }
+
     private final WorkspaceService workspaceService = new WorkspaceService() {
         @Override
         public CompletableFuture<Either<List<? extends SymbolInformation>, List<? extends WorkspaceSymbol>>> symbol(WorkspaceSymbolParams p) {
@@ -561,7 +672,13 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
 
         @Override
         public void didChangeWatchedFiles(DidChangeWatchedFilesParams p) {
-            p.getChanges().forEach(c -> workspace.changedOnDisk(Positions.path(c.getUri())));
+            List<Path> images = new ArrayList<>();
+            p.getChanges().forEach(c -> {
+                Path f = Positions.path(c.getUri());
+                if (ContainerCheck.isImage(f)) images.add(f);
+                else workspace.changedOnDisk(f);
+            });
+            if (!images.isEmpty()) checkContainersAsync(images);
         }
     };
 

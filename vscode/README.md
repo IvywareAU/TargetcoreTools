@@ -60,6 +60,26 @@ session); all logic is in the jar.
    node's `port`, debug hub `address` (default `<exe>.Debug`) and `nodePublicKey`
    (`debug.key.pub` from the node's folder), then start it.
 
+## Attaching to a C++23 program
+
+A C++23 program that serves `targetcore::attach::agent` (Calculator does) needs no setup: it
+listens on `\\.\pipe\kgn-attach-<pid>` (Windows). Add "TargetCore: Attach to C++23 program
+(kgn-attach pipe)" and start it; it asks which program to attach to. Use `"pipe"` instead of
+`"pid"` for a program started with `KGN_ATTACH=<name>`.
+
+Against today's agent (kgn-attach 1) this is observe only: the program's hubs are the threads,
+`watch on` tails what the program publishes, and `follow <topic>` in the debug console shows
+one message's hops, e.g. `follow key` after a key press in Calculator.
+
+A program built with libtargetcore's attach-v2 branch (PLAN-CPP23.md A2) answers kgn-attach 2:
+the threads show each hub's pending mail and worker, and `watch on` also shows the runtime's own
+deliveries (`post`, `handle`, `send`, `refused`) with each message's type and decoded fields. Such
+a program serves the agent even without calling `attach::agent::serve()` when started with
+`KGN_ATTACH` set (`1` for the default endpoint, or a name or path). On Linux the agent is a
+Unix-domain socket: attach with `"socket"` on the same machine, or from Windows forward it with
+`ssh -L 127.0.0.1:7791:<socket path> host` and attach with `"tcp": "127.0.0.1:7791"`.
+Breakpoints, edit and inject need A3.
+
 ## Build and install
 
 ```

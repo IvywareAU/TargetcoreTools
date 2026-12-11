@@ -33,6 +33,11 @@ public final class DebugModel {
     /** The protocol name and version this adapter speaks. */
     public static final String PROTOCOL = "kgn-attach";
     public static final int VERSION = 2;
+    /**
+     * The versions it accepts: 2 (the legacy debug hub, debug-hub-v0..v2.md) and 1 (the C++23
+     * attach agent over its pipe, through {@link PipeDebugLink}; PLAN-CPP23.md A1).
+     */
+    public static final Set<Integer> VERSIONS = Set.of(1, 2);
 
     public record Hello(String protocol, int version, long pid, String exe, String root) {
         static Optional<Hello> of(Record r) {
@@ -96,9 +101,32 @@ public final class DebugModel {
                     r.field(5), parseFields(r.field(6)), r.field(6), r.field(7), r.field(8)));
         }
 
-        /** A delivery (one per message), as opposed to a {@code route} hop. */
+        /**
+         * A delivery (one per message), as opposed to a hop: {@code dispatch}/{@code inline} from
+         * the legacy debug hub, {@code handle} at the destination on kgn-attach. A kgn-attach 2
+         * runtime also reports {@code handle} at each router a graph send passes through (the
+         * router's on_message runs and sends it on); that one is a {@link #isPassThrough() pass-through}.
+         * The hub column is the hub's canonical address and a frame's destination is always an
+         * exact address (patterns are never routable), so the two are compared as text.
+         */
         public boolean isDelivery() {
-            return action.equals("dispatch") || action.equals("inline");
+            return action.equals("dispatch") || action.equals("inline") || (action.equals("handle") && !isPassThrough());
+        }
+
+        /** A kgn-attach 2 {@code handle} at a router on the way: its hub is not the destination. */
+        public boolean isPassThrough() {
+            return action.equals("handle") && !dst.isEmpty() && !hub.equals(dst);
+        }
+
+        /**
+         * A hop on the way to the receiver: {@code route} from the legacy debug hub, {@code forward}
+         * (down the tree) and {@code up} (to the parent) from a kgn-attach 1 program, and on
+         * kgn-attach 2 a {@code send} by a router (any hub but the message's source; the note
+         * names the next hop). The source's own {@code send} is the message's start, not a hop.
+         */
+        public boolean isHop() {
+            return action.equals("route") || action.equals("forward") || action.equals("up")
+                    || (action.equals("send") && !src.isEmpty() && !hub.equals(src));
         }
     }
 

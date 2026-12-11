@@ -40,16 +40,28 @@ class DebugSessionTest {
 
     @Test
     void refusesAnotherProtocolVersionAndMissingCapabilities() throws Exception {
+        // Version 1 (a C++23 program's pipe, PLAN-CPP23.md A1) and 2 are accepted; others are not.
+        for (Object[] bad : new Object[][] {{"kgn-attach", 3}, {"other-protocol", 2}}) {
+            FakeDebugLink link = new FakeDebugLink() {
+                @Override
+                protected List<Record> reply(String request, String payload) {
+                    return request.equals(DebugModel.HELLO)
+                            ? List.of(Records.record("hello", bad[0], bad[1], 1, "x", "y"))
+                            : super.reply(request, payload);
+                }
+            };
+            DebugException e = assertThrows(DebugException.class, () -> new DebugSession(link, null).attach());
+            assertTrue(e.getMessage().contains(bad[0] + " " + bad[1]), e.getMessage());
+        }
         FakeDebugLink v1 = new FakeDebugLink() {
             @Override
             protected List<Record> reply(String request, String payload) {
                 return request.equals(DebugModel.HELLO)
-                        ? List.of(Records.record("hello", "kgn-attach", 1, 1, "x", "y"))
+                        ? List.of(Records.record("hello", "kgn-attach", 1, 1, "x", "y"), Records.record("cap", "tree", "watch"))
                         : super.reply(request, payload);
             }
         };
-        DebugException e = assertThrows(DebugException.class, () -> new DebugSession(v1, null).attach());
-        assertTrue(e.getMessage().contains("kgn-attach 1"), e.getMessage());
+        assertEquals(1, new DebugSession(v1, null).attach().version());
 
         FakeDebugLink noPumps = new FakeDebugLink() {
             @Override
