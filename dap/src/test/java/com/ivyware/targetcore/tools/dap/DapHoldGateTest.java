@@ -145,7 +145,9 @@ class DapHoldGateTest {
             assertTrue(raw.parked("calc.alu"), "calc.alu parked");
             assertNull(lineWith(a, l -> l.contains("calc.alu handle key")), "calc.alu ran a key while held");
 
-            // 3. Edit the held key: 7 becomes 9.
+            // 3. Edit the held key: 7 becomes 9. Visual Studio first fills the Locals edit box
+            //    with an evaluate of the field's name that carries no context.
+            assertEquals("7", unquote(evalNoContext(dap, "payload", frames[0].getId())), "VS's Locals edit box");
             var sa = new ScopesArguments();
             sa.setFrameId(frames[0].getId());
             int fieldsRef = Arrays.stream(dap.scopes(sa).get(10, TimeUnit.SECONDS).getScopes())
@@ -158,6 +160,7 @@ class DapHoldGateTest {
             System.out.println("A3 gate: payload after the edit: " + value);
             assertEquals("9", unquote(value));
             assertEquals("9", unquote(fieldValue(vars(dap, stack(dap, alu)[0], "Fields"), "payload")), "the Variables view shows the edit");
+            assertEquals("9", unquote(evalNoContext(dap, "payload", stack(dap, alu)[0].getId())), "VS's Locals after the edit");
 
             // 4. Step: the edited key runs, and calc.alu stops at its next message, key 8.
             setBreakpoints(dap);
@@ -260,6 +263,14 @@ class DapHoldGateTest {
         EvaluateArguments a = new EvaluateArguments();
         a.setExpression(expr);
         a.setContext("repl");
+        return dap.evaluate(a).get(10, TimeUnit.SECONDS).getResult();
+    }
+
+    /** An evaluate as Visual Studio sends it to fill a Locals edit box: no context, a frame. */
+    private static String evalNoContext(IDebugProtocolServer dap, String expr, int frameId) throws Exception {
+        EvaluateArguments a = new EvaluateArguments();
+        a.setExpression(expr);
+        a.setFrameId(frameId);
         return dap.evaluate(a).get(10, TimeUnit.SECONDS).getResult();
     }
 

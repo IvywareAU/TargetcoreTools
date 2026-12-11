@@ -248,6 +248,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
     @Override
     public CompletableFuture<EvaluateResponse> evaluate(EvaluateArguments args) {
         if (!isConsole(args.getContext())) return evaluateField(args);
+        if (!"repl".equals(args.getContext()) && heldField(args).isPresent()) return evaluateField(args);
         return CompletableFuture.supplyAsync(() -> {
             DebugConsole c = console;
             if (c == null) throw new CompletionException(fail("not attached"));
@@ -271,11 +272,21 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         return context == null || context.isEmpty() || context.equals("repl");
     }
 
+    /**
+     * The field of the held message that an expression names, in the frame's thread. Visual Studio
+     * sends no context when a Locals value is opened for editing (an evaluate of the variable's
+     * name), so with no context a field name reads the field and anything else runs as a command.
+     */
+    private java.util.Optional<com.ivyware.targetcore.tools.debug.DebugModel.Field> heldField(EvaluateArguments args) {
+        BreakController b = breaks;
+        Long thread = args.getFrameId() == null ? null : frameThreads.get(args.getFrameId());
+        if (b == null || thread == null || args.getExpression() == null) return java.util.Optional.empty();
+        return b.field(thread, args.getExpression());
+    }
+
     private CompletableFuture<EvaluateResponse> evaluateField(EvaluateArguments args) {
         return CompletableFuture.supplyAsync(() -> {
-            BreakController b = breaks;
-            Long thread = args.getFrameId() == null ? null : frameThreads.get(args.getFrameId());
-            var f = b == null || thread == null ? java.util.Optional.<com.ivyware.targetcore.tools.debug.DebugModel.Field>empty() : b.field(thread, args.getExpression());
+            var f = heldField(args);
             if (f.isEmpty()) throw new CompletionException(fail(args.getExpression() + " is not a field of the held message"));
             EvaluateResponse r = new EvaluateResponse();
             r.setResult(f.get().value());
