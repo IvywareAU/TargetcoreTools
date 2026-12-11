@@ -69,8 +69,7 @@ missed one 3-entry map (LanWebClient.cpp:173 or LanWebHub.cpp:462).
 A corpus test must assert every number in this table. If a number disagrees, stop and report
 which file differs. Do not change the expected value to make a test pass.
 
-Out of scope for v1: the C++23 line (e.g. C:\_Dev\_ClaudeCode\_MSCS_UseCases\Calculator). It has
-no maps; hubs compare topic strings inside handle().
+The C++23 line has its own plan (PLAN-CPP23.md) and corpus: see "C++23 line" below.
 
 ## Related code to read before Phase 2 (modify only as the Rules section allows)
 
@@ -82,6 +81,51 @@ no maps; hubs compare topic strings inside handle().
 - The Java adapter attaches through MSCS_JavaBindings\Targetcore (Panama), installed to ~/.m2 with
   `mvn -q install -DskipTests` in MSCS_JavaBindings\Targetcore\java. Targetcore_c.h takes TCP
   ports as a signed `short`: ports above 32767 assert in Debug builds.
+
+## C++23 line (PLAN-CPP23.md)
+
+PLAN-CPP23.md adds the _NextStep C++23 line to this repo as a second dialect. Same core, lsp, dap
+and vscode modules; no second jar. Work its phases the same way as PLAN.md's.
+
+Source: C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23 (its own git repo; libtargetcore, libmsgkernel,
+libmsgcore, tools). Read README.md and C++23_vs_Legacy.md there before N1.
+
+How the C++23 line writes messages (checked 11 Dec 2026):
+
+- A hub derives from `targetcore::hub` (libtargetcore/include/targetcore/rt.hpp) and overrides
+  one `on_message(envelope)`. There are no message maps.
+- A message body is a msgkernel image; its type is the image root's name.
+- tools/web names its types as `inline constexpr std::string_view` in `namespace msg`
+  (tools/web/web.hpp) and its field names in `namespace env_field`. Dispatch is
+  `if (type == msg::X)` / `else if` chains, plus `!=` early returns.
+- Calculator (C:\_Dev\_ClaudeCode\_MSCS_UseCases\Calculator) derives `calc::calc_hub`, whose
+  `handle(const message&)` compares `m.topic` against bare string literals and sends with
+  `send(dst, "topic", payload)`. One comparison, `m.topic != topic_` in leaf_hub::handle
+  (src/hub/hubs.cpp), is against a member set at construction: index it as DYNAMIC, never guess.
+- The wire identity is the string. 19 of tools/web's 24 names also exist in legacy P2PeerWeb's
+  WebMsg.h (e.g. `msg::dispatch` = "WebDispatch" = `P2Pmsg_WebDispatch`): one index entry each.
+
+C++23 corpus (read-only, like the legacy one). A corpus test asserts every number here; if one
+disagrees, stop and report which file differs:
+
+| Corpus | Path | Facts |
+| --- | --- | --- |
+| tools/web | C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23\tools\web | 34 .cpp files; 24 `msg::` constants in web.hpp; 29 comparisons against `msg::` constants (22 `==`, 7 `!=`) in 6 files (web_hubs.cpp 11, web_view.cpp 6, web_gate.cpp 5, web_sess.cpp 5, web_acme_hub.cpp 1, web_cert.cpp 1), covering 23 distinct types; `msg::wt_datagram` is never compared (declared for future use: N2 must not warn about it as an error) |
+| Calculator | C:\_Dev\_ClaudeCode\_MSCS_UseCases\Calculator | src/hub/hubs.cpp: 10 literal topic comparisons covering 9 topics (ann, boot, display, error, glyph, key, mem, memval, press) and 1 dynamic comparison (`topic_`); 145 hubs at run time (README) |
+
+The attach agent (kgn-attach v1): libtargetcore/include/targetcore/attach.hpp and src/attach.cpp,
+tests in libtargetcore/tests/test_attach.cpp. Today: Windows named pipe only (`serve()` answers
+"unsupported" elsewhere), observe-only, and it publishes only what the program calls `publish()`
+for. Calculator serves it (src/shell/main_win.cpp); webd does not. kademlia-cpp-gui and `kgn_gen`
+are existing v1 clients and must keep working.
+
+C++23 rules, in addition to the Rules below:
+- Changes to libtargetcore (A2, A3) happen in the _NextStep repo, on a branch, never merged or
+  pushed from here. Follow its own conventions (CMake presets; `ctest --preset ...`), and run
+  both the Windows (`windows-msvc-debug`) and a Linux preset before calling a gate passed.
+- A C++23 hold parks the hub (stop draining, release the strand, keep the message first in the
+  mailbox). Never block a worker thread: workers are shared by many hubs.
+- When a C++23 phase's gate passes, set its Status in PLAN-CPP23.md, not PLAN.md.
 
 ## Rules
 
