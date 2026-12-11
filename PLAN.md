@@ -107,14 +107,15 @@ The corpus is Visual Studio solutions, so Visual Studio is where most of the C++
 - **Beside the native C++ debugger:** two debug sessions on one process may coexist, since our adapter talks TCP [I]; but when the native debugger breaks, every thread stops, including the node's debug hub, so our session stalls until it resumes.
 - **Build:** the `Microsoft.VSSDK.BuildTools` package builds a VSIX without the extension-development workload (not installed here); to be confirmed by the spike.
 
+**Spike result (11 Dec 2026): an LSP client does not start on C++ files.** A minimal `ILanguageClient` on the "C/C++" content type was installed in the experimental instance and DspChain's sources were opened: MEF loaded it without error, but it never activated (no log, no server process), and hover and F12 came from Visual Studio's own IntelliSense. Re-registering `.cpp` as our own content type would switch IntelliSense off, so LSP is dropped for Visual Studio. Decided with the user: the debugger first, then a native editor extension.
+
 **Steps**
 
-1. **Spike (2 days), before anything else.** A minimal VSIX with an `ILanguageClient` on C/C++ files, run in the experimental instance on P2PeerLan. The server logs the `initialize` it receives, so the result is checkable without the UI. Pass: the server starts on a C++ file, and hover and Go To Definition on a `P2Pmsg_` ID show its answer. Fail: stop and decide with the user between dropping the LSP half from Visual Studio (debugger only) and a native Visual Studio editor extension that asks the same jar its questions (a larger phase).
-2. **LSP client:** roots from the solution, `extraRoots`, restart and live attach/detach as menu commands (`workspace/executeCommand`), the Java path and jar settings in Tools > Options.
-3. **Debugger:** engine registration, an attach dialog or JSON file holding host, port, address, node key and source roots, and Set Value, inject, record and replay through the debug console as in VS Code.
-4. **Packaging and docs:** `vsix/` with its own README; the jar is copied in at build time.
+1. **Debugger (first).** Register `java -jar targetcore-tools.jar dap` as a Debug Adapter Host engine (pkgdef); a Debug menu command "Attach to TargetCore Node..." reads the same `"type": "targetcore"` attach configurations as VS Code (`.vscode/launch.json` beside the folder or solution) and starts the session with `IVsDebugger4.LaunchDebugTargets4`. Message breakpoints, the held message's fields (with Set Value), step, and the console commands (inject, record, replay) through Visual Studio's own debug windows.
+2. **Native editor extension.** Visual Studio's editor APIs instead of LSP, asking the same jar over JSON-RPC (the jar's `lsp` entry point, driven by the extension as a private client), so all logic stays in core/: hover text on `P2Pmsg_` IDs (a QuickInfo source), diagnostics in the Error List, and "Find Handlers" / "Find Senders" commands. F12 already works through IntelliSense.
+3. **Packaging and docs:** `vsix/` with its own README; the jar is copied in at build time.
 
-**Gate.** On the P2PeerLan solution in VS 2026: definition, references, hover and diagnostics on message IDs give the same answers as in VS Code; attach to a test node, break on a message, inspect and edit its fields, and step it through. Confirmed by hand in Visual Studio, as Phase 2's VS Code attach was.
+**Gate.** In VS 2026: attach to a test node, break on a message, inspect and edit its fields, and step it through; then, on a corpus project, hover, the Error List and Find Handlers / Find Senders on message IDs give the same answers as VS Code. Confirmed by hand in Visual Studio, as Phase 2's VS Code attach was.
 
 ## Milestones
 
@@ -128,7 +129,7 @@ About 15 weeks of full-time work for one developer; rough estimates, to be revis
 | 3. DAP break and step (D2) | 4 | Message and conditional breakpoints, pause, single-message step, hop stack and field variables | Break on a message, inspect it and step it through on a test node | Done (11 Dec 2026) |
 | 4. LSP diagnostics and live link (L2, L3) | 3 | Warnings, completion, cross-language rename, code lens; live figures in hover when a node is attached | No false warnings on either library | Done (11 Dec 2026) |
 | 5. DAP change and replay (D3) | 3 | Debug-hub v2 (edit, inject, message images, behind `P2P_DEBUG_HUB_WRITE`); set a held message's fields; inject, record and replay from the debug console | Edit a held message and its handler gets the edit; inject a message; record traffic from one node and replay it into a fresh test node, which handles the same messages in the same order | Done (11 Dec 2026) |
-| 6. Visual Studio (V1) | 3 | A VS 2026 extension (VSIX) that starts the same jar: the LSP features in C++ editors and the DAP adapter as a debug engine | On the P2PeerLan solution in VS 2026: definition, references, hover and diagnostics on message IDs; attach to a test node, break on a message, inspect and edit its fields, step it through | Planned |
+| 6. Visual Studio (V1) | 5 | A VS 2026 extension (VSIX) over the same jar: the DAP adapter as a debug engine, then a native editor extension (hover, Error List, find handlers and senders); LSP does not start on C++ files in Visual Studio | Attach to a test node, break on a message, inspect and edit its fields, step it through; on a corpus project, hover, Error List and find handlers/senders match VS Code | In progress |
 
 Navigation comes first because it pays off daily and validates the index the DAP adapter also needs. D3 (edit, inject and replay) was left out of the first estimate; it became Phase 5. Visual Studio was an open question; it became Phase 6.
 
