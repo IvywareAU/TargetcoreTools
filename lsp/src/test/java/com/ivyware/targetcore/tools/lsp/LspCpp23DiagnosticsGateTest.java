@@ -121,7 +121,7 @@ class LspCpp23DiagnosticsGateTest {
         System.out.println("gate: C++23 type sites: " + sends + " sends, " + compares + " comparisons, "
                 + literalArgs + " literal call arguments spelling a known type; "
                 + Diagnostics.compute(index).size() + " diagnostics over " + index.files().size() + " files");
-        assertEquals(50, sends);       // 36 constant + 14 literal (Cpp23CorpusGateTest's counts)
+        assertEquals(52, sends);       // 36 constant + 14 literal send() + 2 make_frame() in calc_tree.cpp
         assertEquals(40, compares);    // 29 against msg:: constants + 10 literal + 1 dynamic
         assertTrue(literalArgs > 0, "no literal call arguments kept: make_frame(\"press\") should be one");
     }

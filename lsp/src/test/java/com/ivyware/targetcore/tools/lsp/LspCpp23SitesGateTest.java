@@ -172,6 +172,21 @@ class LspCpp23SitesGateTest {
                 "Find Senders on \"key\": key_hub's send(alu_, \"key\", symbol_)");
     }
 
+    @Test
+    void pressAndBootAreSentFromOutsideTheTreeByMakeFrame() throws Exception {
+        // calc_tree.cpp builds these two frames with make_frame(src, dst, "topic", payload) and
+        // delivers them itself; "boot" is also forwarded by the root's send() in hubs.cpp.
+        for (var t : List.of(Map.entry("press", List.of("calc_tree.cpp:119")),
+                             Map.entry("boot", List.of("calc_tree.cpp:108", "hubs.cpp:17")))) {
+            Position p = LspCpp23GateTest.at(HUBS, "m.topic == \"" + t.getKey() + "\"");
+            p = new Position(p.getLine(), LspCpp23GateTest.lines(HUBS).get(p.getLine()).indexOf("\"" + t.getKey() + "\"") + 1);
+            List<String> s = list(sites(HUBS, p, "senders")).stream()
+                    .map(x -> Path.of(x.file()).getFileName() + ":" + x.line()).sorted().toList();
+            System.out.println("Find Senders on \"" + t.getKey() + "\": " + s);
+            assertEquals(t.getValue(), s, "Find Senders on \"" + t.getKey() + "\"");
+        }
+    }
+
     // ---- Error List: what an edit in the open hubs.cpp publishes (in memory; nothing on disk) ----
 
     @Test

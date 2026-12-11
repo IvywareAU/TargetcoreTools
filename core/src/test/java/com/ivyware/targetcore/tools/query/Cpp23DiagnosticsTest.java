@@ -130,7 +130,7 @@ class Cpp23DiagnosticsTest {
     }
 
     @Test
-    void aLiteralTopicSentThroughAnotherCallCountsAsAPossibleSend() {
+    void aLiteralTopicBuiltIntoAFrameByMakeFrameIsSent() {
         // Calculator: "press" is compared in hubs.cpp and built by make_frame in calc_tree.cpp.
         String compares = "void k::handle(const message& m){ if (m.topic == \"press\") return; }\n";
         assertEquals(List.of("hub.cpp:3 unsent"), codes(diagnose(hub(compares))));

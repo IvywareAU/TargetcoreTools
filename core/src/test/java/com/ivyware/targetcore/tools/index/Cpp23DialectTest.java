@@ -102,6 +102,17 @@ class Cpp23DialectTest {
                 "a file that is neither C++23 nor legacy keeps only msg:: constants");
     }
 
+    @Test
+    void makeFrameSendsItsThirdArgument() {
+        // Calculator's calc_tree.cpp: make_frame(src, dst, topic, payload). "shell" is the source
+        // address, not a type, and stays a literal argument (dropped: nothing compares it).
+        Index idx = index(scan("tree.cpp", "#include \"targetcore/rt.hpp\"\n"
+                + "void t::press(){ auto f = make_frame(\"shell\", a, \"press\", \"\"); }\n"
+                + "void h::handle(const message& m) { if (m.topic == \"press\") {} if (m.topic == \"shell\") {} }\n"));
+        assertEquals(List.of("USE LITERAL shell", "SEND LITERAL press", "COMPARE LITERAL press", "COMPARE LITERAL shell"),
+                describe(sites(idx, "tree.cpp")));
+    }
+
     // ---- constants ------------------------------------------------------------------------
 
     @Test

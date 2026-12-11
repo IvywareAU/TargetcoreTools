@@ -413,9 +413,12 @@ Notes: VS's Error List hides Messages by default (N2's Information findings are 
 for the check, then off again). After a VSIX reinstall the experimental instance needed
 `devenv /rootSuffix Exp /updateconfiguration` (else "TargetcoreToolsPackage did not load": a stale
 path to the previous install folder).
-Gap (not fixed, needs a jar change): a topic only built into a frame (`make_frame("shell", ..,
-"press", ..)`, calc_tree.cpp:119) is indexed as a literal argument (USE), not a SEND, so Find
-Senders on `"press"` lists nothing; VS Code's References shows that line.
+Gap: a topic only built into a frame (`make_frame("shell", .., "press", ..)`, calc_tree.cpp:119)
+was indexed as a literal argument (USE), not a SEND, so Find Senders on `"press"` listed nothing.
+Fixed 12 Dec 2026 in the scanner: `TOPIC_SEND_CALLS` maps a callee to its topic argument
+(`send` 1, `make_frame` 2, per Calculator's src/hub/message.hpp). Find Senders: "press" =
+calc_tree.cpp:119, "boot" = calc_tree.cpp:108 + hubs.cpp:17. C++23 sends on the corpus go from 50
+to 52 (14 literal `send` + 2 `make_frame`); comparisons and every CLAUDE.md figure are unchanged.
 
 **A1's DapPipeGateTest timing out (found in the full run, fixed in the test harness).** `disconnect`
 timed out (15 s) after a detach cycle in about half the runs (5 of 10), though nothing here touches

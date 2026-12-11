@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -76,8 +77,13 @@ public final class CppFileScanner implements AutoCloseable {
             "^\"((?:[^\"\\\\]|\\\\.)*)\"\\s*(?://.*|/\\*.*?\\*/\\s*)?$", Pattern.DOTALL);
     /** A C++23 message type reference: {@code msg::X}, {@code web::msg::X}, {@code ::web::msg::X}. */
     private static final Pattern MSG_REF = Pattern.compile("^(?:::)?(?:[A-Za-z_]\\w*::)*msg::([A-Za-z_]\\w*)$");
-    /** C++23 calls whose second argument names the message type: {@code send(dst, "topic", payload)}. */
-    public static final Set<String> TOPIC_SEND_CALLS = Set.of("send");
+    /**
+     * C++23 calls that send a message, by the position of the argument naming its type:
+     * {@code send(dst, "topic", payload)}, and Calculator's {@code make_frame(src, dst, "topic", payload)}
+     * (src/hub/message.hpp), which builds a whole frame that the caller then delivers itself
+     * (calc_tree.cpp's "boot" and "press" come from outside the tree this way).
+     */
+    public static final Map<String, Integer> TOPIC_SEND_CALLS = Map.of("send", 1, "make_frame", 2);
     /** The member a C++23 message's type is read from: {@code m.topic}, {@code msg->topic}. */
     public static final String TOPIC_FIELD = "topic";
     private static final Pattern PRAGMA_PACK = Pattern.compile("#\\s*pragma\\s+pack\\s*\\(([^)]*)\\)");
@@ -991,33 +997,34 @@ public final class CppFileScanner implements AutoCloseable {
         }
     }
 
-    /** {@code send(dst, "topic", payload)}: a C++23 send with a literal type. */
+    /** {@code send(dst, "topic", payload)} or {@code make_frame(src, dst, "topic", payload)}: a C++23 send with a literal type. */
     private static void onTopicSend(Node call, FileState st, String function) {
-        if (!TOPIC_SEND_CALLS.contains(calleeName(call, st))) return;
+        Integer at = TOPIC_SEND_CALLS.get(calleeName(call, st));
+        if (at == null) return;
         Optional<Node> args = call.getChildByFieldName("arguments");
         if (args.isEmpty()) return;
         List<Node> a = args.get().getNamedChildren().stream().filter(x -> !x.getType().equals("comment")).toList();
-        if (a.size() < 2) return;
-        String lit = literalValue(a.get(1), st);
+        if (a.size() <= at) return;
+        String lit = literalValue(a.get(at), st);
         if (lit == null) return;
-        Node o = unparen(a.get(1));
+        Node o = unparen(a.get(at));
         st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.SEND, "", "",
                 st.loc(o), st.start(o), function, true));
     }
 
     /**
-     * Every other string literal passed to a call ({@code make_frame("shell", a, "press", "")},
-     * {@code make_unique<leaf_hub>(p, "seg")}) as a LITERAL USE candidate. Most are not types: the
+     * Every other string literal passed to a call ({@code make_frame("shell", a, "press", "")}'s
+     * "shell", {@code make_unique<leaf_hub>(p, "seg")}) as a LITERAL USE candidate. Most are not types: the
      * index keeps one only when its value is the wire name of a constant or of a literal type
      * compared or sent elsewhere ({@link Index}), where it may be a send the scanner can't see.
      */
     private static void onLiteralArgs(Node call, FileState st, String function) {
         Optional<Node> args = call.getChildByFieldName("arguments");
         if (args.isEmpty()) return;
-        boolean topicSend = TOPIC_SEND_CALLS.contains(calleeName(call, st));
+        Integer topicAt = TOPIC_SEND_CALLS.get(calleeName(call, st));
         List<Node> a = args.get().getNamedChildren().stream().filter(x -> !x.getType().equals("comment")).toList();
         for (int i = 0; i < a.size(); i++) {
-            if (topicSend && i == 1) continue; // onTopicSend records it as a SEND
+            if (topicAt != null && i == topicAt) continue; // onTopicSend records it as a SEND
             String lit = literalValue(a.get(i), st);
             if (lit == null) continue;
             Node o = unparen(a.get(i));
