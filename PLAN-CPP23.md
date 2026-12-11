@@ -156,8 +156,10 @@ stalls until it resumes. Linux gates (A2) stay outside VS.
 ## Risks and open questions
 
 **Open questions**
-- Should every C++23 program name its types in a `msg` namespace, as tools/web does? Calculator
-  uses bare literals. The convention would make N1 exact instead of pattern-based.
+- Settled (12 Dec 2026): every C++23 program names its message types in a `msg` namespace, as
+  tools/web does (`inline constexpr std::string_view` constants), so N1 finds them exactly. Programs
+  written before the convention keep working: Calculator (read-only corpus) still uses bare
+  literals, so N1's pattern matching of topic literals and its DYNAMIC comparisons stay.
 - Is a `.mki` container a binary image? If so, the editor checks the authoring JSON (e.g.
   calculator.kgn.json) as you type and runs `container::validate()` on save through a helper. Does
   the C API expose `validate()`, or does the helper link libtargetcore directly?

@@ -55,6 +55,20 @@ class HopStackCpp23Test {
                 () -> assertEquals(216 + 1, handler.source().orElseThrow().line()));
     }
 
+    /** A program that names its types in a {@code msg} namespace (tools/web, read-only). */
+    @Test
+    void aMsgConstantTestIsTheHandler() {
+        Path web = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\_NextStep\\C++23\\tools\\web");
+        assumeTrue(Files.isDirectory(web), "tools/web missing: " + web + " (test SKIPPED, not passed)");
+        Index w = new Indexer().index(List.of(web));
+        Frame handler = HopStack.of(new DebugModel.Stop(1, 7, "Root.Web.View", "handle", "break", "Root.Web", "Root.Web.View",
+                "WebDispatch", List.of(), ""), "web::view_hub", List.of(), w).getFirst();
+        assertAll(
+                () -> assertEquals("view_hub::on_web  [type == msg::dispatch]", handler.name()),
+                () -> assertEquals(web.resolve("web_view.cpp"), handler.source().orElseThrow().file()),
+                () -> assertEquals(97, handler.source().orElseThrow().line()));
+    }
+
     @Test
     void aWaitingPumpDoesNotRepeatItsName() {
         assertEquals("waiting: no message held yet; it stops at its next message",
