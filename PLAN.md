@@ -97,12 +97,22 @@ The corpus is Visual Studio solutions, so Visual Studio is where most of the C++
 - **Commands:** menu entries for what VS Code reaches through its command palette: live attach and detach (`targetcore.live.attach`) and the debug-console commands.
 - **Packaging:** a VSIX, built with VS 2026 only, in a new `vsix/` folder beside `vscode/`. It carries the jar; Java 22+ comes from the machine, as for VS Code.
 
-**Checked first (week one), because the answers set the scope**
+**What Visual Studio offers (checked 11 Dec 2026, from Microsoft's docs; [I] marks an inference)**
 
-- Which extension model to use: the in-process VSSDK (`ILanguageClient`) or the newer out-of-process VisualStudio.Extensibility, and whether VS 2026 supports both.
-- Which LSP features Visual Studio's client shows for a second server on C++ files: hover, definition, references, diagnostics and completion are expected; code lens and inlay hints may not be. Any that are missing are listed in the phase notes, not built another way.
-- Whether a Debug Adapter Host session can run beside the native C++ debugger on the same process, the equivalent of VS Code's compound launch.
-- How the workspace root reaches the server when a solution, rather than a folder, is open.
+- **Extension model: the in-process VSSDK `ILanguageClient`**, .NET Framework 4.8. It is documented for VS 2026 and is not a preview, and one VSIX can carry it and the debug engine's pkgdef. The out-of-process `LanguageServerProvider` is still a preview API and has no `workspace/configuration`.
+- **The main risk:** both models' docs say LSP is not meant for languages Visual Studio already serves, naming C++, and that beside an existing language service "not all features will work properly". An `ILanguageClient` activates on a content type that "must derive from" the LSP base type; whether it activates on the existing "C/C++" content type is not documented.
+- **LSP features Visual Studio's client shows:** hover, definition, references, diagnostics (pushed only), completion, rename, workspace symbols, executeCommand. **Not shown:** code lens, document links, dynamic registration; inlay hints, semantic tokens and pulled diagnostics are not documented. So Phase 4's code lenses and inlay hints have no Visual Studio equivalent in V1.
+- **Workspace root:** documented only for Open Folder ("the root folder location of the folder currently being opened"); nothing for a solution. The VSIX passes the roots itself in `initializationOptions.extraRoots`, which the server already reads.
+- **Debugger:** the Debug Adapter Host still ships. A pkgdef registers an engine whose adapter is `java -jar targetcore-tools.jar dap`, and a menu command starts an attach with `IVsDebugger4.LaunchDebugTargets4`, passing the attach settings as JSON.
+- **Beside the native C++ debugger:** two debug sessions on one process may coexist, since our adapter talks TCP [I]; but when the native debugger breaks, every thread stops, including the node's debug hub, so our session stalls until it resumes.
+- **Build:** the `Microsoft.VSSDK.BuildTools` package builds a VSIX without the extension-development workload (not installed here); to be confirmed by the spike.
+
+**Steps**
+
+1. **Spike (2 days), before anything else.** A minimal VSIX with an `ILanguageClient` on C/C++ files, run in the experimental instance on P2PeerLan. The server logs the `initialize` it receives, so the result is checkable without the UI. Pass: the server starts on a C++ file, and hover and Go To Definition on a `P2Pmsg_` ID show its answer. Fail: stop and decide with the user between dropping the LSP half from Visual Studio (debugger only) and a native Visual Studio editor extension that asks the same jar its questions (a larger phase).
+2. **LSP client:** roots from the solution, `extraRoots`, restart and live attach/detach as menu commands (`workspace/executeCommand`), the Java path and jar settings in Tools > Options.
+3. **Debugger:** engine registration, an attach dialog or JSON file holding host, port, address, node key and source roots, and Set Value, inject, record and replay through the debug console as in VS Code.
+4. **Packaging and docs:** `vsix/` with its own README; the jar is copied in at build time.
 
 **Gate.** On the P2PeerLan solution in VS 2026: definition, references, hover and diagnostics on message IDs give the same answers as in VS Code; attach to a test node, break on a message, inspect and edit its fields, and step it through. Confirmed by hand in Visual Studio, as Phase 2's VS Code attach was.
 
