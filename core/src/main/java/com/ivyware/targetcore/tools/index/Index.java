@@ -199,6 +199,11 @@ public final class Index {
                 sites.add(new TypeSite(u, wire));
             }
         }
+        // A literal call argument (LITERAL USE) counts only when it spells a known type: a constant's
+        // wire name or a literal type that is compared or sent elsewhere.
+        Set<String> known = new java.util.HashSet<>(typeConstsByWire.keySet());
+        sites.stream().filter(x -> x.wire() != null && !isLiteralArg(x.use())).forEach(x -> known.add(x.wire()));
+        sites.removeIf(x -> isLiteralArg(x.use()) && !known.contains(x.wire()));
         this.typeSites = List.copyOf(sites);
         this.typeSitesByWire = typeSites.stream().filter(x -> x.wire() != null).collect(Collectors.groupingBy(
                 TypeSite::wire, TreeMap::new, Collectors.toUnmodifiableList()));
@@ -256,6 +261,11 @@ public final class Index {
         Map<Path, Dialect> out = new LinkedHashMap<>();
         marks.forEach((f, m) -> out.put(f, m[0] && m[1] ? Dialect.BOTH : m[0] ? Dialect.CPP23 : m[1] ? Dialect.LEGACY : Dialect.NONE));
         return out;
+    }
+
+    /** A string literal passed to a call that is not a recognised send: a possible send or a stored type. */
+    public static boolean isLiteralArg(TypeUse u) {
+        return u.form() == TypeForm.LITERAL && u.kind() == Model.UseKind.USE;
     }
 
     /** The file's dialect; NONE for a file that is not in the index. */

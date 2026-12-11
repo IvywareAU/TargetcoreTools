@@ -419,6 +419,7 @@ public final class CppFileScanner implements AutoCloseable {
                     case "declaration" -> onDeclaration(n, st, here.ns);
                     case "call_expression" -> {
                         onTopicSend(n, st, here.function);
+                        onLiteralArgs(n, st, here.function);
                         onCall(n, st, here.function);
                     }
                     case "qualified_identifier" -> onQualified(n, st, here.function);
@@ -1002,6 +1003,27 @@ public final class CppFileScanner implements AutoCloseable {
         Node o = unparen(a.get(1));
         st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.SEND, "", "",
                 st.loc(o), st.start(o), function, true));
+    }
+
+    /**
+     * Every other string literal passed to a call ({@code make_frame("shell", a, "press", "")},
+     * {@code make_unique<leaf_hub>(p, "seg")}) as a LITERAL USE candidate. Most are not types: the
+     * index keeps one only when its value is the wire name of a constant or of a literal type
+     * compared or sent elsewhere ({@link Index}), where it may be a send the scanner can't see.
+     */
+    private static void onLiteralArgs(Node call, FileState st, String function) {
+        Optional<Node> args = call.getChildByFieldName("arguments");
+        if (args.isEmpty()) return;
+        boolean topicSend = TOPIC_SEND_CALLS.contains(calleeName(call, st));
+        List<Node> a = args.get().getNamedChildren().stream().filter(x -> !x.getType().equals("comment")).toList();
+        for (int i = 0; i < a.size(); i++) {
+            if (topicSend && i == 1) continue; // onTopicSend records it as a SEND
+            String lit = literalValue(a.get(i), st);
+            if (lit == null) continue;
+            Node o = unparen(a.get(i));
+            st.typeUses.add(new TypeUse(st.text(o), TypeForm.LITERAL, lit, UseKind.USE, "", "",
+                    st.loc(o), st.start(o), function, true));
+        }
     }
 
     /** A macro argument list read from source text. {@code end} is the offset after ')'. */

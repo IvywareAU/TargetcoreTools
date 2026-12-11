@@ -36,6 +36,7 @@ phase's Status. Newest phase last.
 | 9 | Observing a program that never calls `serve()` (webd) | `KGN_ATTACH` set (and not `0`) makes `hub_graph` serve an agent for the whole runtime. `1` = default endpoint, else a name or a path. A program calling `serve()` on that graph replaces it. Unset = nothing starts |
 | 10 | Linux carrier | AF_UNIX stream socket at `$XDG_RUNTIME_DIR/<endpoint>` (else `/tmp`), or the endpoint itself when absolute; mode 0600 set before `listen()`; a stale socket (connect refused) is replaced, a live one is not |
 | 11 | Reaching the VM from the Windows adapter | `ssh -L 127.0.0.1:<port>:<socket path>` and attach with `"tcp"`; no JDK on the VM, and the agent never listens on TCP itself |
+| 17 | N2 container checks (user's choice, 11 Dec 2026) | A helper links libtargetcore and runs the real `container::read()`/`validate()`; no Java re-implementation of the rules. A non-container .mki is silent |
 
 ## Phases
 
@@ -186,7 +187,92 @@ Green 5 times (1.4 s each: the calculator is quick), including once after the fi
 core/debug, the other session's files this phase); the other Linux legs and a TSan run of the hold paths;
 the VS Installer repair.
 
-### N2/N3. Diagnostics, containers, live hover — Not started
+### N2/N3. Diagnostics, containers, live hover — Done (11 Dec 2026)
+
+Split with the other session (targetcoretools-92) on 11 Dec 2026: this session built N2, the other
+session built N3 (live/, query/Editing, the codeLens method of the LSP server).
+
+**N3** (the other session's): `LiveStats` counts kgn-attach `handle` deliveries per topic and per hub,
+and the hub instances `tree` reports per class; `LiveLink` polls `pumps`/`tree` only when the node's
+`cap` lists them (tree every 10 s on C++23), so a kgn-attach 1 node is no longer dropped by the pumps
+poll; `Editing` adds hub-class lenses, C++23 send hints and per-hub delivery counts in the hover
+(EditingTest's legacy hover assertion now includes ", N times" when a topic has several hubs). New:
+core testFixtures `CalcShell` (the User32 helper, moved out of DapPipeGateTest), `LiveCpp23Test`,
+`LspLiveCpp23GateTest`. Gate (`LspLiveCpp23GateTest`: the A3 gate calculator, live attach by pid, keys
+`12+3=`), rerun by this session:
+
+```
+N3 gate: live: attached to calculator.exe, pid 19140 (\\.\pipe\kgn-attach-19140)
+N3 gate: inlay hints in hubs.cpp [26: → calc.keyboard, calc, calc.alu, 68: → calc, calc.indicator, 176: → calc.indicator.digit_11, calc.indicator.digit_10, 207: → ...seg_11_a, ...seg_11_b, ...seg_11_c +13 more]
+N3 gate: hub class lenses [0, 2, 29, 1, 1, 1, 12, 99 live hubs of 145 in the tree]   (sum 145)
+N3 gate: detached from calculator.exe, pid 19140
+```
+
+The other session's run also printed the hover on `"key"`: seen 15, 1.5/s, dispatched 5 times each at
+calc.keyboard, calc and calc.alu (C++23 counts a delivery at every router hub on the route: 3 per key).
+Its full suite: `gradlew test --rerun --continue` BUILD SUCCESSFUL, 138 tests, 0 failed, 1 skipped
+(DapKgnAttach2GateTest's VM leg), with both N2 tests run and passing.
+
+**N2, message rules** (core `query/Diagnostics`; three new codes, each C++23-only):
+
+| Code | Severity | Fires when | Silent when |
+| --- | --- | --- | --- |
+| `literal-constant` | Warning | a topic literal at a comparison or a `send(dst, "x", …)` spells a `msg::` constant's wire name | any other string (log text, keys, initialisers, other call arguments) |
+| `uncompared` | Information | a type is sent and nothing compares against it on either line (a legacy map entry, compare or PEEK counts) | nothing sends it (`msg::wt_datagram`); a send's root has a DYNAMIC comparison (`m.topic != topic_` may receive anything) |
+| `unsent` | Information | a type is compared against and nothing sends it on either line | the type has any other use: a stored constant, or a literal call argument spelling it |
+
+The rules were first run on the corpus with two false findings, and the RULES were fixed: Calculator's
+`"press"` is built by `make_frame("shell", a, "press", "")` (calc_tree.cpp:119), not by `send`; and
+`"seg"` is received by `leaf_hub`, whose test is `m.topic != topic_` (topic set to `"seg"` at
+calc_tree.cpp:55). Fix for the first: the scanner records every string literal passed to a call in a
+C++23 file as a LITERAL USE candidate, and the Index keeps one only when its value is a known wire
+name (a constant, or a literal type compared or sent elsewhere): `Index.isLiteralArg`. 4 survive on
+the corpus. Legacy `unhandled` now also counts a C++23 comparison of the same wire name as a receiver.
+Corpus counts are unchanged (Cpp23CorpusGateTest; `index` prints the same figures).
+
+**N2, containers** (decision 17 below): _NextStep worktree `C++23-attach`, branch **`container-check`**
+off attach-hold, commit `406588ad` (not merged or pushed): `tools/container_check/` (check.hpp/.cpp,
+container_check.cpp, test_container_check.cpp) and 13 lines in tools/CMakeLists.txt. `container_check
+<file.mki>...` prints `<file>\t<verdict>` per file: `ok <hubs> <links> <shape>`, `error <code> <detail>
+<subject> <text>`, `notcontainer <why>` or `unreadable <why>`. Calculator's committed container reads
+`ok 145 288 tree`; tools/corpus/vectors' message images read `notcontainer`. Core `query/ContainerCheck`
+runs it and turns `error` into an Error diagnostic `container` on line 1; the LSP checks every .mki
+under the roots after `initialized`, and a .mki on open, save or watched change. The helper is named
+by the init option `containerCheck`, the system property `targetcore.containerCheck` or the
+environment variable `TARGETCORE_CONTAINER_CHECK`; with none, the server logs one line and checks
+nothing.
+
+The ctest `tools.container_check` builds 8 containers in code through add_hub/add_link (good, a star
+declared chain, a ring declared tree, an address held twice, two bindings in one slot, a pattern
+address, two primaries, a config key twice), asserts validate() refuses each but `good`, and asserts
+the helper's verdict names validate()'s code and detail; two more faults add_link refuses before
+validate() could see them (a dangling and a duplicate link) are appended as bytes to a good image;
+then it runs the program and compares every line. It writes the 12 vectors and expected.txt.
+
+**Gate output** (`LspCpp23DiagnosticsGateTest`, real server over JSON-RPC on tools/web and Calculator,
+P2PeerWeb and the vectors as extra roots; vectors and helper staged in `build/n2-container-check`):
+
+```
+gate: ...\Calculator\design\calculator.container.mki: ok	145	288	tree
+gate: ...\vectors\shape_chain.container.mki:1: Error [container] container::validate() refuses this container: shape_mismatch (detail 0): the links do not form the declared shape
+gate: ...\vectors\address_taken.container.mki:1: Error [container] ... address_taken (detail 2) at hub 2 "calc.key": ...
+gate: ...\vectors\dangling_link.container.mki:1: Error [container] ... dangling_link (detail 4) at link 4 1->99: ...
+gate: ...\vectors\duplicate_link.container.mki:1: Error [container] ... duplicate_link (detail 4) at link 4 1->2: ...
+gate: ...\vectors\binding_exists.container.mki:1: Error [container] ... binding_exists (detail 0) at hub 0 "calc": ...
+gate: ...\vectors\config_key_twice.container.mki:1: Error [container] ... bad_manifest (detail 0): ...
+gate: ...\vectors\two_primaries.container.mki:1: Error [container] ... bad_manifest (detail 1): ...
+gate: ...\vectors\shape_tree.container.mki:1: Error [container] ... shape_mismatch (detail 3): ...
+gate: ...\vectors\bad_address.container.mki:1: Error [container] ... not_routable (detail 1): ...
+gate: C++23 type sites: 50 sends, 40 comparisons, 4 literal call arguments spelling a known type; 0 diagnostics over 172 files
+```
+
+No diagnostic on tools/web, Calculator (sources and container) or P2PeerWeb; good, plain and junk get
+none. `diagnose` on tools/web, Calculator, both, and both plus P2PeerWeb: 0 each.
+
+**Suites:** _NextStep `windows-msvc-debug` 118/118 (117 + tools.container_check; web.tls/quic/h3/h2
+skipped by design); VM `linux-gcc-debug` 143/143 (`~/claude-matrix/n2-gcc.sh`, log `n2-gcc.log`).
+TargetcoreTools: core 99/99 (`Cpp23DiagnosticsTest` 8 new); lsp, dap, app 40 tests, 0 failed,
+1 skipped (DapKgnAttach2GateTest's VM leg); `gradlew test` BUILD SUCCESSFUL, run serially.
 
 ### V2. Visual Studio for C++23 — Not started (needs PLAN.md Phase 6)
 
@@ -202,5 +288,10 @@ the VS Installer repair.
 - A3: build the gate calculator (Decision 16; `build/a3-calculator/src`, windows-msvc-debug with
   `-DMSCS_CPP23_DIR=<worktree>` and `CMAKE_CXX_FLAGS` adding `/DTARGETCORE_ATTACH_HOLD=1
   /DTARGETCORE_ATTACH_WRITE=1`), then `.\gradlew.bat :dap:test --tests "*DapHoldGateTest"`.
+- N2: `.\gradlew.bat :core:test --tests com.ivyware.targetcore.tools.query.Cpp23DiagnosticsTest`; for the
+  gate, build `container_check` and `test_container_check` on branch container-check
+  (`build\windows-msvc-debug`), run `ctest -R tools.container_check`, copy `tools\container_check.exe`
+  to `build\n2-container-check\` and `tools\container-check\*` to `build\n2-container-check\vectors\`,
+  then `.\gradlew.bat :lsp:test --tests com.ivyware.targetcore.tools.lsp.LspCpp23DiagnosticsGateTest`.
 - libtargetcore suites: `ctest --preset windows-msvc-debug` in the worktree (VS 2026 environment);
   on the VM `~/claude-matrix/a2-gcc.sh` (log `~/claude-matrix/a2-gcc-debug.log`).

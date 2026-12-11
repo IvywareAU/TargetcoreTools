@@ -10,6 +10,7 @@ import com.ivyware.targetcore.tools.debug.DebugSession.DebugException;
 import com.ivyware.targetcore.tools.index.Index;
 import com.ivyware.targetcore.tools.live.LiveLink;
 import com.ivyware.targetcore.tools.live.LiveStats;
+import com.ivyware.targetcore.tools.query.ContainerCheck;
 import com.ivyware.targetcore.tools.query.Diagnostics;
 import com.ivyware.targetcore.tools.query.Diagnostics.Diagnostic;
 import com.ivyware.targetcore.tools.query.Editing;
@@ -128,6 +129,10 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     private final Map<Path, List<Diagnostic>> published = new HashMap<>();
     private volatile LiveLink live;
     private volatile long lastRefresh;
+    /** N2: the container_check helper, or null when none is configured. */
+    private volatile ContainerCheck containers;
+    /** Container diagnostics last published, per .mki file (guarded by itself). */
+    private final Map<Path, List<Diagnostic>> containerPublished = new HashMap<>();
 
     /** @param exit called by the {@code exit} notification with the process exit code */
     public TargetcoreLanguageServer(PrintStream log, IntConsumer exit) {
@@ -159,6 +164,16 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         workspace.start().exceptionally(e -> {
             info("indexing failed: " + e);
             return null;
+        });
+        String helper = params.getInitializationOptions() instanceof JsonObject o && o.get("containerCheck") != null
+                && o.get("containerCheck").isJsonPrimitive() ? o.get("containerCheck").getAsString() : null;
+        containers = ContainerCheck.configured(helper).orElse(null);
+        clientReady.thenRunAsync(() -> {
+            if (containers == null) {
+                info("container checks off: no container_check helper (" + ContainerCheck.PROPERTY + ")");
+            } else {
+                checkContainers(ContainerCheck.find(roots));
+            }
         });
 
         ServerCapabilities caps = new ServerCapabilities();
@@ -246,12 +261,17 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
     private final TextDocumentService documents = new TextDocumentService() {
         @Override
         public void didOpen(DidOpenTextDocumentParams p) {
+            Path f = Positions.path(p.getTextDocument().getUri());
+            if (ContainerCheck.isImage(f)) {
+                checkContainersAsync(List.of(f));
+                return;
+            }
             workspace.update(Positions.path(p.getTextDocument().getUri()), p.getTextDocument().getText());
         }
 
         @Override
         public void didChange(DidChangeTextDocumentParams p) {
-            if (p.getContentChanges().isEmpty()) return;
+            if (p.getContentChanges().isEmpty() || ContainerCheck.isImage(Positions.path(p.getTextDocument().getUri()))) return;
             // Full sync: the last change holds the whole text.
             workspace.update(Positions.path(p.getTextDocument().getUri()), p.getContentChanges().getLast().getText());
         }
@@ -263,7 +283,9 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
 
         @Override
         public void didSave(DidSaveTextDocumentParams p) {
-            // Buffers are already indexed through didChange.
+            // Buffers are already indexed through didChange. A container is checked as saved.
+            Path f = Positions.path(p.getTextDocument().getUri());
+            if (ContainerCheck.isImage(f)) checkContainersAsync(List.of(f));
         }
 
         @Override
@@ -437,6 +459,38 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         });
     }
 
+    private void checkContainersAsync(List<Path> files) {
+        if (containers != null) CompletableFuture.runAsync(() -> checkContainers(files));
+    }
+
+    /** Runs container_check over the files and publishes each one whose verdict changed. */
+    private void checkContainers(List<Path> files) {
+        ContainerCheck cc = containers;
+        LanguageClient c = client;
+        if (cc == null || c == null || files.isEmpty()) return;
+        Map<Path, ContainerCheck.Verdict> verdicts;
+        try {
+            verdicts = cc.check(files);
+        } catch (java.io.IOException e) {
+            info("container_check failed: " + e.getMessage());
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        synchronized (containerPublished) {
+            for (Path f : files) {
+                ContainerCheck.Verdict v = verdicts.get(f);
+                List<Diagnostic> d = v == null ? List.of() : ContainerCheck.diagnostic(f, v).map(List::of).orElse(List.of());
+                if (d.equals(containerPublished.getOrDefault(f, List.of()))) continue;
+                if (d.isEmpty()) containerPublished.remove(f);
+                else containerPublished.put(f, d);
+                c.publishDiagnostics(new PublishDiagnosticsParams(Positions.uri(f), d.stream().map(TargetcoreLanguageServer::toLsp).toList()));
+            }
+        }
+        info("container_check: " + verdicts.size() + " file(s), " + verdicts.values().stream().filter(ContainerCheck.Verdict::refused).count() + " refused");
+    }
+
     static org.eclipse.lsp4j.Diagnostic toLsp(Diagnostic d) {
         var out = new org.eclipse.lsp4j.Diagnostic(Positions.range(d.loc(), "x".repeat(d.length())), d.message(),
                 switch (d.severity()) {
@@ -566,7 +620,13 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
 
         @Override
         public void didChangeWatchedFiles(DidChangeWatchedFilesParams p) {
-            p.getChanges().forEach(c -> workspace.changedOnDisk(Positions.path(c.getUri())));
+            List<Path> images = new ArrayList<>();
+            p.getChanges().forEach(c -> {
+                Path f = Positions.path(c.getUri());
+                if (ContainerCheck.isImage(f)) images.add(f);
+                else workspace.changedOnDisk(f);
+            });
+            if (!images.isEmpty()) checkContainersAsync(images);
         }
     };
 
