@@ -320,7 +320,7 @@ warnings left are CalcShell's (test fixture; native access is enabled for tests)
 TargetcoreTools `gradlew test --continue --rerun-tasks` (serial): 139 tests, 0 failed, 1 skipped
 (DapKgnAttach2GateTest's VM leg); DapHoldGateTest, DapPipeGateTest, LspLiveCpp23GateTest pass.
 
-### V2. Visual Studio for C++23 — In progress (attach part built; editor part needs Phase 6 step 2)
+### V2. Visual Studio for C++23 — In progress (attach part's gate passed; editor part needs Phase 6 step 2)
 
 Split with the other session by the user (11 Dec 2026): this session the attach part, the editor
 part after Phase 6 step 2 (the native editor extension) exists.
@@ -338,9 +338,35 @@ Checked: the VSIX builds with VS 2026 MSBuild, no warnings (a scratch copy of HE
 these files, since the other session's step 2 files were mid-edit); the listing, from PowerShell
 over the same .cs, found a `kgn-attach-<pid>` pipe as "pwsh.exe (pid 4700)", `kgn-attach-v2probe`
 as a pipe and left out `tc-v2probe`; the gate calculator started with `KGN_ATTACH=1` was listed as
-"calculator.exe (pid 11864)". The by-hand gate in VS 2026 (attach, break on `key@calc.alu`, edit,
-step, beside the native debugger) is still to do: start the gate calculator with `KGN_ATTACH=1`,
-`KGN_ATTACH_WRITE=1` and open `build\a3-calculator\src` as a folder.
+"calculator.exe (pid 11864)".
+
+**Attach part, gate in VS 2026 (11 Dec 2026, run by this session over DTE at the user's request).**
+A VS 2026 experimental instance (devenv /rootSuffix Exp, the working-tree VSIX) on
+`build\a3-calculator\src` as an Open Folder workspace; the gate calculator started with
+`KGN_ATTACH=1 KGN_ATTACH_WRITE=1` (pid 14356); DTE found by PID in the ROT; the picker answered
+by UI Automation; keys posted as WM_CHAR. Scripts: scratchpad `v2gate\*.ps1`. Results:
+- Debug > Attach to TargetCore Node...: the picker listed "Calculator (A3 gate build, pipe tc-gate)"
+  (the folder's launch.json) and "calculator.exe (pid 14356)"; choosing the latter attached.
+  The message debugger's program has 145 threads (the hubs).
+- Function breakpoint `key@calc.alu`, key 7: stopped on "calc.alu pump 32"; Call Stack
+  `alu_hub::handle [m.topic == "key"]`, `key held at calc.alu (handle, pump 32)`,
+  `calc.keyboard.key_7 (origin)`; Locals `topic = key`, `payload = 7`, Message group.
+  `watch on` through Debugger.ExecuteStatement (the Immediate window's path) at the stop; it is
+  refused while running, so the first stop has no route frames.
+- Locals edit `payload` 7 -> 9; key 8 queued behind it (still held); F10 ran the 9 and stopped at
+  the 8 with the full hop stack (`routed by calc to calc.alu`, `routed by calc.keyboard to calc`,
+  `calc.keyboard.key_8 (origin)`); F5 ran on, and a stop on `display@calc.indicator` after `+`
+  showed `payload = 98`: the edit was delivered.
+- Native debugger on the same process (Debug > Attach to Process, automatic engine: 17 OS
+  threads beside the 145 hub threads). With VS's default **Debugging > General > "Break all
+  processes when one process breaks" on, a message stop also stops the native process**
+  (calculator "Not Responding"; a native breakpoint in `key_hub::handle`, hubs.cpp:26, hit only
+  after Continue). With it off before attaching, the program keeps running during a hold, and the
+  native breakpoint hit on thread 17748 for key 8 (`symbol_="8"`, `m.dst = calc.keyboard.key_8`)
+  while the message debugger still held key 7 at calc.alu. VS does not switch to that thread by
+  itself (the UI thread stays current). The setting was put back on afterwards.
+So the attach part's gate passes, given that option off; the side-by-side claim in PLAN-CPP23.md
+(V2 specifics) holds only with it, which vsix/README.md's step 6 should say.
 
 ## How to rerun the gates
 
