@@ -308,6 +308,10 @@ warnings left are CalcShell's (test fixture; native access is enabled for tests)
   `a_site_removed_while_its_order_is_in_flight…` line 1113, `withdrawals() >= 1` read right after
   the map's `live()` reached 0 (a test-order race in tools/web, kin to the one PROGRESS.md fixed;
   not ours to fix from here). Not rerun alone: the TSan build was removed after its log.
+  `fuzz.chunk` rerun alone on 12 Dec 2026 (`a4/fuzzchunk.sh`: same preset and flags, only the
+  `mscs_fuzz` target, `build/tsan-fuzz`, `--timeout 3600`; log `a4/fuzzchunk.log`): **Passed in
+  648.7 s**, no ThreadSanitizer report, with another session's TSan suite loading the VM (load
+  about 7.5 on 4 cores). So the earlier failure was the 600 s limit, not a fault in the test.
 - linux-gcc-release **did not build**: GCC 15 `-Werror=null-dereference` at -O2 in
   `agent::impl::reap()` (attach.cpp:1532, `gone.assign(it, clients.end())` of
   `shared_ptr<client>`), a false positive inside shared_ptr's operator=. It fails with the flags
