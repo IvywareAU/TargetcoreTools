@@ -218,24 +218,34 @@ public final class BreakController implements AutoCloseable {
         Stop s = held.get(thread);
         if (s == null) throw new DebugException("pump " + thread + " is not held");
         if (!session.canEdit()) {
-            throw new DebugException("this node does not serve edits (start it with P2P_DEBUG_HUB_WRITE=1)");
+            throw new DebugException("this node does not serve edits (" + session.writeHint() + ")");
         }
         String type = s.fields().stream().filter(f -> f.path().equals(path)).map(Field::type).findFirst().orElse("");
-        String fields = session.edit(s.hold(), List.of(Map.entry(path, wireValue(type, value))));
+        String fields = session.edit(s.hold(), List.of(Map.entry(path, wireValue(type, value, session.isCpp23()))));
         Stop n = new Stop(s.hold(), s.thread(), s.hub(), s.action(), s.reason(), s.src(), s.dst(), s.topic(),
                 DebugModel.parseFields(fields), fields);
         held.replace(thread, s, n);
         return n;
     }
 
-    /** The value as DbgEdit takes it for a cell of {@code type}. */
+    /** The value as DbgEdit takes it for a cell of {@code type}, from a legacy node. */
     static String wireValue(String type, String value) {
+        return wireValue(type, value, false);
+    }
+
+    /**
+     * The value as DbgEdit takes it for a cell of {@code type}. A quoted string for a blob is
+     * UTF-16 with its NUL on a legacy node (what AlexTest-style senders put there) and plain
+     * UTF-8 in a C++23 msgkernel image, whose text cells are UTF-8 strings.
+     */
+    static String wireValue(String type, String value, boolean cpp23) {
         String v = value.strip();
         boolean quoted = v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"");
         String text = quoted ? v.substring(1, v.length() - 1).replace("\\\"", "\"").replace("\\\\", "\\") : v;
         if (type.equals("blob")) {
             if (quoted) {
-                byte[] b = (text + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
+                byte[] b = cpp23 ? text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                        : (text + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
                 return java.util.HexFormat.of().formatHex(b);
             }
             String hex = v.startsWith("0x") || v.startsWith("0X") ? v.substring(2) : v;

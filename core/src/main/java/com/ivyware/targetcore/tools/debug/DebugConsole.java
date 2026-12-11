@@ -51,6 +51,10 @@ public final class DebugConsole {
                           post a message with a text payload (UTF-16, as AlexTest sends) to a hub
               inject <hub> <topic> hex <bytes> [from <src>]
                           the same with a raw payload in hex
+              inject again <seq|topic> [to <hub>]
+                          post a message seen while watching once more, as it was, to the hub
+                          that handled it (or to <hub>); the only inject a C++23 program takes
+                          (legacy: needs the image, so record while watching)
               record <file>
                           record every delivered message, with its image, to a trace file
               record stop stop recording
@@ -59,7 +63,9 @@ public final class DebugConsole {
                           it, keeping the recorded gaps (at most 5 s) unless fast
               help        this list
             A C++23 program attached by its pipe (kgn-attach 1) serves tree and watch only: its hubs
-            are the threads, and nothing can be held, edited or injected.
+            are the threads, and nothing can be held, edited or injected. One built with
+            MSCS_ATTACH_HOLD (and _WRITE) and started with KGN_ATTACH (and KGN_ATTACH_WRITE=1) serves
+            breakpoints, step, edit and inject: a held hub is parked, and the others keep running.
             Edit a held message's fields in the Variables view (Set Value).
             inject, record and replay need a node started with P2P_DEBUG_HUB_WRITE=1 (record: any v2 node).""";
 
@@ -223,7 +229,11 @@ public final class DebugConsole {
 
     /** Watch level from what is wanted: 2 while recording, 1 while showing, else off. */
     private synchronized void applyWatch() throws DebugException {
-        int level = recorder != null ? 2 : showing ? 1 : 0;
+        // A C++23 program that can inject is watched with images while showing too: a frame is
+        // the only thing it injects, so 'inject again' needs what was seen. A legacy node keeps
+        // level 1 (its text and hex inject need no image).
+        boolean images = session.isCpp23() && session.canInject() && session.caps().contains("image");
+        int level = recorder != null ? 2 : !showing ? 0 : images ? 2 : 1;
         if (level == 0) {
             if (session.watchLevel() != 0) session.watch(0, null);
             return;
@@ -250,8 +260,10 @@ public final class DebugConsole {
 
     private String inject(String args) throws DebugException {
         if (!session.canInject()) {
-            return "this node does not serve inject (start it with P2P_DEBUG_HUB_WRITE=1)";
+            return "this node does not serve inject (" + session.writeHint() + ")";
         }
+        var again = AGAIN.matcher(args);
+        if (again.matches()) return injectAgain(again.group(1), again.group(2));
         var m = INJECT.matcher(args);
         if (!m.matches()) return "usage: inject <hub> <topic> \"text\" [from <src>] | inject <hub> <topic> hex <bytes> [from <src>]";
         String hub = m.group(1);
@@ -262,6 +274,32 @@ public final class DebugConsole {
                 : DebugSession.Inject.hex(hub, topic, m.group(4).replace(" ", ""), src);
         session.inject(List.of(msg));
         return "injected " + topic + " into " + hub + (src.isEmpty() ? "" : " from " + src);
+    }
+
+    private static final java.util.regex.Pattern AGAIN =
+            java.util.regex.Pattern.compile("(?s)again\\s+(\\S+)(?:\\s+to\\s+(\\S+))?\\s*");
+
+    /**
+     * Posts a delivered message seen while watching once more, from its image: {@code what} is
+     * its sequence number, or a topic (its latest delivery). It goes to the hub that handled it,
+     * or to {@code hub}.
+     */
+    private String injectAgain(String what, String hub) throws DebugException {
+        List<DebugModel.Traffic> seen = session.recentTraffic().stream()
+                .filter(DebugModel.Traffic::isDelivery).toList();
+        String topic = wireTopic(what);
+        DebugModel.Traffic t = null;
+        for (int i = seen.size() - 1; i >= 0 && t == null; i--) {
+            DebugModel.Traffic x = seen.get(i);
+            if (Long.toString(x.seq()).equals(what) || x.topic().equals(topic)) t = x;
+        }
+        if (t == null) return "no delivered message " + what + " seen while watching ('watch on' first)";
+        if (t.image().isEmpty()) {
+            return "message #" + t.seq() + " was seen without its image (this node serves no images, or it was over 4 KB)";
+        }
+        String to = hub == null ? t.hub() : hub;
+        session.inject(List.of(DebugSession.Inject.image(to, t.image())));
+        return "injected #" + t.seq() + " " + t.topic() + " again into " + to;
     }
 
     /** A {@code P2Pmsg_X} name becomes its wire literal when the index knows it. */
@@ -315,7 +353,7 @@ public final class DebugConsole {
             a = a.substring(0, a.length() - 5).strip();
         }
         if (a.isEmpty()) return "usage: replay <file> [fast]";
-        if (!session.canInject()) return "this node does not serve inject (start it with P2P_DEBUG_HUB_WRITE=1)";
+        if (!session.canInject()) return "this node does not serve inject (" + session.writeHint() + ")";
         java.nio.file.Path file = java.nio.file.Path.of(unquote(a));
         List<TraceFile.Entry> entries;
         try {

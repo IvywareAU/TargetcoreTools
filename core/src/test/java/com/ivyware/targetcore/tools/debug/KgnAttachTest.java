@@ -261,4 +261,131 @@ class KgnAttachTest {
         s.detach();
         assertEquals(List.of("tree", "watch\t1", "tree", "watch\t0", "bye"), link.commands, "detach stops the tail, then says bye");
     }
+    // ---- A3: the control verbs (break, pause, resume, held, edit, inject, watch 2) ----------
+
+    static final String STOP = "stop\t1\t1000000032\tcalc.alu\thandle\tbreak\tcalc.keyboard.key_7\tcalc.alu\tkey"
+            + "\ttopic:string=key;payload:string=7";
+
+    /** A v2 agent that serves {@code caps}, with the negotiation done and forgotten. */
+    static Sink v2(String caps) {
+        Sink s = new Sink(true);
+        s.v1.onLine(HELLO);
+        s.v1.onLine("hello\tkgn-attach\t2\t19284\tC:\\\\calc\\\\calculator.exe\tcalc");
+        s.v1.onLine("cap\t" + caps);
+        s.v1.onLine("end");
+        s.lines.clear();
+        s.out.clear();
+        return s;
+    }
+
+    static final String ALL_CAPS = "tree\tpumps\twatch\tdecode\timage\tbreak\tstep\tedit\tinject";
+
+    @Test
+    void breakPauseStopHeldStepAndEditTranslateToTheAgentsLines() {
+        Sink s = v2(ALL_CAPS);
+        s.v1.request(DebugModel.BREAK, Records.format(List.of(Records.record("bp", "key"), Records.record("bp", "display"))));
+        s.v1.onLine("armed\t2");
+        s.v1.request(DebugModel.PAUSE, "");
+        s.v1.onLine("pausing\t1");
+        s.v1.onLine(STOP);
+        s.v1.request(DebugModel.HELD, "");
+        s.v1.onLine("pausing\t1");
+        s.v1.onLine(STOP.replaceFirst("^stop", "held"));
+        s.v1.onLine("end");
+        s.v1.request(DebugModel.RESUME, Records.format(List.of(Records.record("step", "1000000032"))));
+        s.v1.onLine("resumed\t1");
+        s.v1.request(DebugModel.EDIT, Records.format(List.of(Records.record("set", 1, "payload", "8"),
+                Records.record("set", 1, "topic", "key"))));
+        s.v1.onLine("edited\t1\ttopic:string=key;payload:string=8");
+        s.v1.request(DebugModel.RESUME, Records.format(List.of(Records.record("continue", "all"))));
+        s.v1.onLine("resumed\t0");
+        s.v1.request(DebugModel.WATCH, "2");
+        s.v1.onLine("watching\t2");
+
+        assertEquals(List.of("break\tkey\tdisplay", "pause", "held", "resume\tstep\t1000000032",
+                "edit\t1\tpayload\t8\t1\ttopic\tkey", "resume\tcontinue\tall", "watch\t2"), s.lines);
+        assertEquals(List.of(
+                "DbgReply [re\tDbgBreak\t1, armed\t2, end]",
+                "DbgReply [re\tDbgPause\t1, pausing\t1, end]",
+                "DbgStop [" + STOP + "]",
+                "DbgReply [re\tDbgHeld\t1, pausing\t1, " + STOP.replaceFirst("^stop", "held") + ", end]",
+                "DbgReply [re\tDbgResume\t1, resumed\t1, end]",
+                "DbgReply [re\tDbgEdit\t1, edited\t1\ttopic:string=key;payload:string=8, end]",
+                "DbgReply [re\tDbgResume\t1, resumed\t0, end]",
+                "DbgReply [re\tDbgWatch\t1, watching\t2, end]"), s.out);
+
+        DebugModel.Stop stop = DebugModel.Stop.of(Records.parse(STOP).getFirst()).orElseThrow();
+        assertEquals(1000000032L, stop.thread(), "the thread is the hub's uid, as in pumps");
+        assertEquals("key", stop.topic());
+        assertEquals("7", stop.fields().stream().filter(f -> f.path().equals("payload")).findFirst().orElseThrow().value());
+    }
+
+    @Test
+    void injectSendsOneLinePerRecordAndAnswersWithTheTotal() {
+        Sink s = v2(ALL_CAPS);
+        s.v1.request(DebugModel.INJECT, Records.format(List.of(
+                Records.record("inject", "image", "calc.alu", "", "", "", "0a0b"),
+                Records.record("inject", "image", "", "", "", "", "0c0d"))));
+        assertEquals(List.of("inject\timage\tcalc.alu\t\t\t\t0a0b"), s.lines, "the second waits for the first's answer");
+        s.v1.onLine("injected\t1");
+        assertEquals("inject\timage\t\t\t\t\t0c0d", s.lines.get(1));
+        s.v1.onLine("injected\t1");
+        assertEquals(List.of("DbgReply [re\tDbgInject\t1, injected\t2, end]"), s.out);
+
+        s.out.clear();
+        s.lines.clear();
+        s.v1.request(DebugModel.INJECT, Records.format(List.of(
+                Records.record("inject", "image", "calc.alu", "", "", "", "0a0b"),
+                Records.record("inject", "image", "calc.nowhere", "", "", "", "0a0b"),
+                Records.record("inject", "image", "calc.alu", "", "", "", "0a0b"))));
+        s.v1.onLine("injected\t1");
+        s.v1.onLine("error\tbadvalue\tno hub calc.nowhere in this process");
+        assertEquals(2, s.lines.size(), "a record that fails stops the request");
+        assertEquals(List.of("DbgReply [re\tDbgInject\t1, error\tbadvalue\tno hub calc.nowhere in this process (1 posted before it), end]"),
+                s.out);
+    }
+
+    @Test
+    void errorCodesPassThroughAndUnservedVerbsNeverReachTheAgent() {
+        Sink s = v2(ALL_CAPS);
+        s.v1.request(DebugModel.EDIT, Records.format(List.of(Records.record("set", 9, "payload", "8"))));
+        s.v1.onLine("error\tnotheld\tno hold 9");
+        s.v1.request(DebugModel.RESUME, Records.format(List.of(Records.record("step", "5"))));
+        s.v1.onLine("error\tunknown command\tresume");
+        assertEquals(List.of(
+                "DbgReply [re\tDbgEdit\t1, error\tnotheld\tno hold 9, end]",
+                "DbgReply [re\tDbgResume\t1, error\tunknown\tunknown command: resume, end]"), s.out);
+
+        Sink observe = v2("tree\tpumps\twatch\tdecode\timage");  // built without MSCS_ATTACH_HOLD
+        observe.v1.request(DebugModel.BREAK, Records.format(List.of(Records.record("bp", "key"))));
+        observe.v1.request(DebugModel.PAUSE, "");
+        observe.v1.request(DebugModel.EDIT, Records.format(List.of(Records.record("set", 1, "payload", "8"))));
+        observe.v1.request(DebugModel.INJECT, Records.format(List.of(Records.record("inject", "image", "", "", "", "", "00"))));
+        assertEquals(List.of(), observe.lines);
+        assertEquals(4, observe.out.size());
+        observe.out.forEach(o -> assertTrue(o.contains(", error\tunknown\t"), o));
+
+        Sink v1 = new Sink();
+        v1.v1.onLine(HELLO);
+        v1.v1.request(DebugModel.BREAK, "");
+        v1.v1.request(DebugModel.WATCH, "2");
+        assertEquals(List.of(), v1.lines, "a kgn-attach 1 agent gets neither");
+    }
+
+    @Test
+    void aSessionOverKgnAttachIsCpp23AndSendsUtf8ForAQuotedBlob() throws Exception {
+        assertTrue(!new ScriptedLink(TREE).isCpp23(), "a link that is not a kgn-attach link is legacy");
+        KgnAttachLink kgn = new KgnAttachLink(null) {
+            @Override public String target() { return "test"; }
+            @Override protected void writeBytes(byte[] line) { }
+            @Override protected void closeTransport() { }
+        };
+        assertTrue(kgn.isCpp23());
+        assertTrue(new DebugSession(kgn, null).isCpp23());
+        assertTrue(new DebugSession(kgn, null).writeHint().contains("KGN_ATTACH_WRITE=1"));
+        assertEquals("6869", BreakController.wireValue("blob", "\"hi\"", true), "C++23: UTF-8, no NUL");
+        assertEquals("680069000000", BreakController.wireValue("blob", "\"hi\"", false), "legacy: UTF-16LE with its NUL");
+        assertEquals("8", BreakController.wireValue("string", "8", true));
+        assertEquals("a b", BreakController.wireValue("string", "\"a b\"", true));
+    }
 }

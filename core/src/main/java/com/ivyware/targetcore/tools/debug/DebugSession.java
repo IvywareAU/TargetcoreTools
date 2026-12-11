@@ -89,6 +89,18 @@ public final class DebugSession implements AutoCloseable {
         return hello;
     }
 
+    /** True for a C++23 program's attach agent (see {@link DebugLink#isCpp23}). */
+    public boolean isCpp23() {
+        return link.isCpp23();
+    }
+
+    /** How to start a node so that it serves edit and inject, for messages. */
+    public String writeHint() {
+        return isCpp23()
+                ? "build libtargetcore with MSCS_ATTACH_HOLD and MSCS_ATTACH_WRITE, and start the program with KGN_ATTACH and KGN_ATTACH_WRITE=1"
+                : "start it with P2P_DEBUG_HUB_WRITE=1";
+    }
+
     public Set<String> caps() {
         return caps;
     }

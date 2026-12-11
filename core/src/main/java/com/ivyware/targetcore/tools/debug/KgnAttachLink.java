@@ -24,6 +24,11 @@ public abstract class KgnAttachLink extends AbstractDebugLink {
         this.protocol = new KgnAttach(this::writeLine, (id, records) -> received(id, Records.formatUtf8(records)), ASK_V2);
     }
 
+    @Override
+    public boolean isCpp23() {
+        return true;
+    }
+
     /** Where this link is attached, for messages. */
     public abstract String target();
 
