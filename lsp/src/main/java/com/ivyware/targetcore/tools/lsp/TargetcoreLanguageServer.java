@@ -369,6 +369,10 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                                 List.of(Positions.uri(file), range.getStart(), refs));
                         out.add(new CodeLens(range, cmd, null));
                     }
+                    // C++23 hub classes: live hubs per class (a label; the command does nothing).
+                    for (Editing.Lens lens : new Editing(mi).hubLenses(file, l == null ? null : l.stats())) {
+                        out.add(new CodeLens(Positions.range(lens.loc(), ""), new Command(lens.title(), ""), null));
+                    }
                 });
                 return out;
             });

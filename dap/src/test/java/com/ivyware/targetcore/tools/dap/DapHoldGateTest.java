@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.ivyware.targetcore.tools.dap.DapPipeGateTest.User32;
+import com.ivyware.targetcore.tools.debug.CalcShell;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
@@ -72,11 +72,11 @@ class DapHoldGateTest {
         pb.environment().put("KGN_ATTACH_WRITE", "1");
         Process calc = pb.start();
         try {
-            long hwnd = User32.waitForWindow(calc.pid(), 15);
+            long hwnd = CalcShell.waitForWindow(calc.pid(), 15);
             gate(calc, hwnd);
             assertTrue(calc.isAlive(), "calculator.exe exited after the detach");
         } finally {
-            User32.close(calc);
+            CalcShell.close(calc);
         }
     }
 
@@ -113,7 +113,7 @@ class DapHoldGateTest {
             // 1. Break on `key` at calc.alu: key 7 stops before its handler.
             var bps = setBreakpoints(dap, bp("key@calc.alu", null, null));
             System.out.println("A3 gate: breakpoint " + bps[0].getMessage() + " verified=" + bps[0].isVerified());
-            User32.postChar(hwnd, '7');
+            CalcShell.postChar(hwnd, '7');
             StoppedEventArguments st = a.client.nextStop();
             assertNotNull(st, "no stop for key 7; output:\n" + a.text());
             assertEquals("function breakpoint", st.getReason());
@@ -130,7 +130,7 @@ class DapHoldGateTest {
             // 2. Hubs sharing that worker keep running: key 8 goes through the keyboard while
             //    calc.alu is parked, and waits behind the held key in calc.alu's mailbox.
             int mark = a.client.output.size();
-            User32.postChar(hwnd, '8');
+            CalcShell.postChar(hwnd, '8');
             assertNotNull(waitForLine(a, mark, l -> l.contains("calc.keyboard.key_8 handle press"), 10),
                     "key_8 never handled its press while calc.alu was held:\n" + a.text());
             assertTrue(waitFor(() -> pending(raw, "calc.alu") == 2, 10), "calc.alu's mailbox: held key 7 and key 8");
