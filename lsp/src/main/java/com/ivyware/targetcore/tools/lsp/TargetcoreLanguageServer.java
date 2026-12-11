@@ -270,7 +270,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         public CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> definition(DefinitionParams p) {
             return CompletableFuture.supplyAsync(() -> {
                 List<Location> out = new ArrayList<>();
-                at(p).ifPresent(a -> a.info().definitions(a.id()).forEach(d -> out.add(Positions.location(d.loc(), d.macroName()))));
+                at(p).ifPresent(a -> a.info().definitionSites(a.id()).forEach(d -> out.add(Positions.location(d.loc(), d.name()))));
                 return Either.forLeft(out);
             });
         }
@@ -294,7 +294,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                 LiveLink l = live;
                 if (l != null) text += new Editing(a.info()).liveHover(a.id(), l.stats(), nodeLabel(l));
                 Hover h = new Hover(new MarkupContent(MarkupKind.MARKDOWN, text));
-                h.setRange(Positions.range(a.occurrence().loc(), a.id()));
+                h.setRange(Positions.range(a.occurrence().loc(), a.occurrence().text()));
                 return h;
             }).orElse(null));
         }
@@ -325,6 +325,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
         @Override
         public CompletableFuture<Either3<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>> prepareRename(PrepareRenameParams p) {
             return CompletableFuture.supplyAsync(() -> at(p)
+                    .filter(a -> !MessageInfo.isCpp23Symbol(a.id())) // C++23 types are not renamed (N1)
                     .map(a -> Either3.<Range, PrepareRenameResult, PrepareRenameDefaultBehavior>forSecond(
                             new PrepareRenameResult(Positions.range(a.occurrence().loc(), a.id()), a.id())))
                     .orElse(null));
@@ -478,7 +479,7 @@ public final class TargetcoreLanguageServer implements LanguageServer, LanguageC
                         if (c != null) c.showMessage(new MessageParams(MessageType.Warning, "TargetCore live link lost"));
                     });
                     live = l;
-                    String msg = "live: attached to " + nodeLabel(l) + " (" + args.host() + ":" + args.port() + ")";
+                    String msg = "live: attached to " + nodeLabel(l) + " (" + args.target() + ")";
                     info(msg);
                     refreshLive(true);
                     return msg;

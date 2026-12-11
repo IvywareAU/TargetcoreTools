@@ -44,6 +44,9 @@ public final class DebugConsole {
               held        pumps the node holds at a message, and whether it is pausing
               watch on    tail routed traffic here, with decoded fields
               watch off   stop the tail
+              follow <topic|seq>
+                          one message's way through the program, hop by hop, from the traffic
+                          seen while watching (a topic picks its latest message)
               inject <hub> <topic> "text" [from <src>]
                           post a message with a text payload (UTF-16, as AlexTest sends) to a hub
               inject <hub> <topic> hex <bytes> [from <src>]
@@ -55,6 +58,8 @@ public final class DebugConsole {
                           post a trace's messages into this node, each to the hub that handled
                           it, keeping the recorded gaps (at most 5 s) unless fast
               help        this list
+            A C++23 program attached by its pipe (kgn-attach 1) serves tree and watch only: its hubs
+            are the threads, and nothing can be held, edited or injected.
             Edit a held message's fields in the Variables view (Set Value).
             inject, record and replay need a node started with P2P_DEBUG_HUB_WRITE=1 (record: any v2 node).""";
 
@@ -90,6 +95,60 @@ public final class DebugConsole {
                     p.hubAddress() + " pump " + p.pumpId() + func + " queue=" + p.depth()));
         }
         return out;
+    }
+
+    /**
+     * One thread per hub, for a node without pump figures (kgn-attach 1): {@code <address>
+     * [<class>]}. The thread ID is the hub's uid, or its position in the tree when it has none.
+     */
+    public static List<ThreadInfo> threads(Tree t) {
+        List<ThreadInfo> out = new ArrayList<>();
+        java.util.Set<Integer> used = new java.util.HashSet<>();
+        int next = 1;
+        for (Node n : t.nodes()) {
+            int id = n.uid() > 0 && n.uid() <= Integer.MAX_VALUE && !used.contains((int) n.uid()) ? (int) n.uid() : -1;
+            while (id < 0 || used.contains(id)) id = 1_000_000 + next++;
+            used.add(id);
+            out.add(new ThreadInfo(id, n.address() + (n.cls().isEmpty() ? "" : " [" + n.cls() + "]")));
+        }
+        return out;
+    }
+
+    /** The threads of whatever the node serves: pumps (v2) or hubs from the tree (v1). */
+    public static List<ThreadInfo> threads(DebugSession session) throws DebugException {
+        return session.caps().contains("pumps") ? threads(session.pumps()) : threads(session.tree());
+    }
+
+    private static String hubs(Tree t) {
+        StringBuilder b = new StringBuilder(t.nodes().size() + " hubs (no pump figures from this node):\n");
+        for (ThreadInfo th : threads(t)) b.append("  ").append(th.name()).append('\n');
+        return b.toString().stripTrailing();
+    }
+
+    /** The {@code follow} command: one message's hops, oldest first. */
+    String follow(String what) {
+        if (what.isEmpty()) return "follow <topic|seq>: which message?";
+        List<Traffic> chain = session.follow(what);
+        if (chain.isEmpty()) {
+            return "nothing seen for '" + what + "'" + (session.watchLevel() == 0 ? " (the tail is off: 'watch on' first)" : "");
+        }
+        Traffic first = chain.getFirst();
+        Traffic last = chain.getLast();
+        StringBuilder b = new StringBuilder();
+        b.append(first.topic()).append(first.fields().isEmpty() ? "" : " " + first.fields().stream()
+                        .map(Field::toString).collect(Collectors.joining(", ", "{", "}")))
+                .append(" from ").append(first.src()).append(" to ").append(first.dst()).append(", ")
+                .append(chain.stream().filter(Traffic::isHop).count()).append(" hop(s), ")
+                .append(last.isDelivery() ? "handled at " + last.hub()
+                        : last.action().equals("refused") ? "refused at " + last.hub() + (last.note().isEmpty() ? "" : ": " + last.note())
+                        : "not delivered yet (last seen at " + last.hub() + ")")
+                .append('\n');
+        int w = chain.stream().mapToInt(t -> t.hub().length()).max().orElse(0);
+        for (Traffic t : chain) {
+            b.append(String.format("  #%-6d %-" + w + "s  %-8s%s%n", t.seq(), t.hub(), t.action(),
+                    t.note().isEmpty() || t.isDelivery() ? "" : (t.action().equals("refused") ? " " : " next ") + t.note()));
+        }
+        return b.toString().stripTrailing();
     }
 
     /** Thread started/exited by pump id. A renamed thread (queue depth changed) is neither. */
@@ -132,13 +191,17 @@ public final class DebugConsole {
             case "replay" -> {
                 return replay(rest);
             }
+            case "follow" -> {
+                return follow(rest);
+            }
             default -> { }
         }
         return switch (cmd) {
             case "", "help", "?" -> HELP;
             case "tree" -> tree(session.tree());
-            case "pumps", "threads" -> pumps(session.pumps());
-            case "queues" -> queues(session.pumps());
+            case "pumps", "threads" -> session.caps().contains("pumps") ? pumps(session.pumps()) : hubs(session.tree());
+            case "queues" -> session.caps().contains("pumps") ? queues(session.pumps())
+                    : "this node serves no queue figures (kgn-attach " + session.hello().version() + ")";
             case "held" -> session.canBreak() ? held(session.held(), session)
                     : "this node serves no breakpoints (observe only)";
             case "watch on", "watch", "watch 1" -> {

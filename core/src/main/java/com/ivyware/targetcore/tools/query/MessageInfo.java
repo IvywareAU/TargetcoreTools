@@ -1,6 +1,9 @@
 package com.ivyware.targetcore.tools.query;
 
 import com.ivyware.targetcore.tools.index.Index;
+import com.ivyware.targetcore.tools.index.Index.TypeSite;
+import com.ivyware.targetcore.tools.index.Model.TypeConstDef;
+import com.ivyware.targetcore.tools.index.Model.TypeForm;
 import com.ivyware.targetcore.tools.index.Model.AccessRole;
 import com.ivyware.targetcore.tools.index.Model.FieldConstDef;
 import com.ivyware.targetcore.tools.index.Model.FunctionDef;
@@ -47,21 +50,51 @@ public final class MessageInfo {
         return index;
     }
 
-    /** True when the name is a message ID this index can say something about. */
+    /**
+     * True when the name is a message symbol this index can say something about: a legacy ID
+     * ({@code P2Pmsg_X}), a C++23 constant ({@code msg::x}) or a C++23 literal type ({@code "key"}).
+     */
     public boolean isKnown(String name) {
+        if (isCpp23Symbol(name)) {
+            String wire = index.wireOf(name);
+            return wire != null && (!index.typeConstantsWithWire(wire).isEmpty() || !index.typeSitesWithWire(wire).isEmpty())
+                    && (!name.startsWith("msg::") || !index.typeConstantsNamed(name).isEmpty());
+        }
         return !index.definitionsOf(name).isEmpty() || !index.entriesFor(name).isEmpty();
     }
 
-    /** A known message ID at a source position: the ID and where its identifier starts. */
-    public record Occurrence(String id, SourceLoc loc) {}
+    /** True for the C++23 symbol forms: {@code msg::x} and a quoted literal type. */
+    public static boolean isCpp23Symbol(String name) {
+        return name.startsWith("msg::") || (name.length() >= 2 && name.startsWith("\"") && name.endsWith("\""));
+    }
 
-    /** The known message ID at a 1-based line and 1-based UTF-16 column, if any. */
+    /** The symbol a C++23 site names: its constant's key, or the quoted literal. */
+    public static String symbolOf(TypeSite site) {
+        return site.use().form() == TypeForm.CONSTANT ? site.use().ref() : "\"" + site.wire() + "\"";
+    }
+
+    /**
+     * A known message symbol at a source position: the symbol, where its text starts, and the
+     * text as written there ({@code P2Pmsg_X}, {@code web::msg::request}, {@code "key"}).
+     */
+    public record Occurrence(String id, SourceLoc loc, String text) {}
+
+    /** The known message symbol at a 1-based line and 1-based UTF-16 column, if any. */
     public Optional<Occurrence> occurrenceAt(Path file, int line, int column) {
         for (MessageIdDef d : index.definitionsIn(file)) {
-            if (covers(d.loc(), d.macroName(), line, column)) return Optional.of(new Occurrence(d.macroName(), d.loc()));
+            if (covers(d.loc(), d.macroName(), line, column)) return Optional.of(new Occurrence(d.macroName(), d.loc(), d.macroName()));
         }
         for (IdUse u : index.usesIn(file)) {
-            if (covers(u.loc(), u.name(), line, column) && isKnown(u.name())) return Optional.of(new Occurrence(u.name(), u.loc()));
+            if (covers(u.loc(), u.name(), line, column) && isKnown(u.name())) return Optional.of(new Occurrence(u.name(), u.loc(), u.name()));
+        }
+        for (TypeConstDef c : index.typeConstantsIn(file)) {
+            if (covers(c.loc(), c.name(), line, column)) return Optional.of(new Occurrence(c.key(), c.loc(), c.name()));
+        }
+        for (TypeSite x : index.typeSitesIn(file)) {
+            if (x.wire() == null) continue; // dynamic or unresolved
+            if (covers(x.use().loc(), x.use().text(), line, column)) {
+                return Optional.of(new Occurrence(symbolOf(x), x.use().loc(), x.use().text()));
+            }
         }
         return Optional.empty();
     }
@@ -91,8 +124,44 @@ public final class MessageInfo {
     }
 
     public String wireLiteral(String name) {
+        if (isCpp23Symbol(name)) return index.wireOf(name);
         return index.definitionsOf(name).stream().map(MessageIdDef::wireLiteral)
                 .filter(l -> l != null).findFirst().orElse(null);
+    }
+
+    /**
+     * Where "go to definition" leads: a legacy ID's {@code #define}s, a C++23 constant's
+     * declaration, and for a literal type every constant and legacy ID with that wire name
+     * (C++23 first). {@link Reference#name()} is the text at the location.
+     */
+    public List<Reference> definitionSites(String name) {
+        List<Reference> out = new ArrayList<>();
+        if (name.startsWith("msg::")) {
+            for (TypeConstDef c : index.typeConstantsNamed(name)) out.add(new Reference(c.name(), RefKind.DEFINITION, c.loc(), false));
+        } else if (isCpp23Symbol(name)) {
+            String wire = index.wireOf(name);
+            for (TypeConstDef c : index.typeConstantsWithWire(wire)) out.add(new Reference(c.name(), RefKind.DEFINITION, c.loc(), true));
+            for (MessageIdDef d : index.definitionsWithLiteral(wire)) out.add(new Reference(d.macroName(), RefKind.DEFINITION, d.loc(), true));
+        } else {
+            for (MessageIdDef d : index.definitionsOf(name)) out.add(new Reference(d.macroName(), RefKind.DEFINITION, d.loc(), false));
+        }
+        return out;
+    }
+
+    /** The wire names a symbol stands for: a legacy ID's literals (normally one), else its wire. */
+    private List<String> wiresOf(String name) {
+        if (isCpp23Symbol(name)) {
+            String w = index.wireOf(name);
+            return w == null ? List.of() : List.of(w);
+        }
+        return index.definitionsOf(name).stream().map(MessageIdDef::wireLiteral).filter(l -> l != null).distinct().toList();
+    }
+
+    /** Legacy IDs defined with one of these wire names. */
+    private List<String> legacyNamesWithWire(List<String> wires) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String w : wires) index.definitionsWithLiteral(w).forEach(d -> out.add(d.macroName()));
+        return List.copyOf(out);
     }
 
     /** Reference kinds: the definition, or how a use site uses the ID. */
@@ -101,12 +170,31 @@ public final class MessageInfo {
     /** One reference; {@code sameWire} when it names a wire twin rather than the ID itself. */
     public record Reference(String name, RefKind kind, SourceLoc loc, boolean sameWire) {}
 
-    /** Every site of the ID and of its wire twins, sorted by file and position. */
+    /**
+     * Every site of the symbol and of everything with the same wire name, in both dialects, sorted
+     * by file and position. {@link Reference#name()} is the text at the location.
+     */
     public List<Reference> references(String name, boolean includeDeclaration) {
         List<Reference> out = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        names.add(name);
-        names.addAll(wireTwins(name));
+        List<String> wires = wiresOf(name);
+        if (isCpp23Symbol(name)) {
+            names.addAll(legacyNamesWithWire(wires));
+        } else {
+            names.add(name);
+            names.addAll(wireTwins(name));
+        }
+        for (String w : wires) {
+            if (includeDeclaration) {
+                for (TypeConstDef c : index.typeConstantsWithWire(w)) {
+                    out.add(new Reference(c.name(), RefKind.DEFINITION, c.loc(), !c.key().equals(name)));
+                }
+            }
+            for (TypeSite x : index.typeSitesWithWire(w)) {
+                out.add(new Reference(x.use().text(), RefKind.valueOf(x.use().kind().name()), x.use().loc(),
+                        !symbolOf(x).equals(name)));
+            }
+        }
         for (String n : names) {
             boolean twin = !n.equals(name);
             if (includeDeclaration) {
@@ -245,8 +333,108 @@ public final class MessageInfo {
         return List.copyOf(out.values());
     }
 
-    /** Markdown for a hover on the ID. */
+    /** Markdown for a hover on the symbol. */
     public String hover(String name) {
+        if (isCpp23Symbol(name)) return cpp23Hover(name);
+        String legacy = legacyHover(name);
+        List<String> wires = wiresOf(name);
+        StringBuilder c = new StringBuilder();
+        for (String w : wires) cpp23Sites(c, w, "C++23 line");
+        return c.isEmpty() ? legacy : legacy + "\n" + c;
+    }
+
+    /** Hover for a C++23 constant or literal type, with its legacy counterpart when there is one. */
+    private String cpp23Hover(String name) {
+        StringBuilder b = new StringBuilder();
+        String wire = index.wireOf(name);
+        b.append("**").append(name).append("**");
+        if (wire != null && name.startsWith("msg::")) b.append(" — wire `\"").append(wire).append("\"`");
+        b.append(" (C++23)\n\n");
+        if (wire == null) return b.toString();
+        List<TypeConstDef> consts = name.startsWith("msg::") ? index.typeConstantsNamed(name) : index.typeConstantsWithWire(wire);
+        if (consts.isEmpty()) b.append("Literal type: no `msg::` constant spells it.\n\n");
+        for (TypeConstDef c : consts) {
+            b.append(name.startsWith("msg::") ? "Defined" : "Constant `" + c.qualifiedName() + "`")
+                    .append(name.startsWith("msg::") ? " as `" + c.qualifiedName() + "`" : "")
+                    .append(" at ").append(link(c.loc())).append("\n\n");
+            if (!c.docComment().isEmpty()) {
+                for (String l : c.docComment().split("\n")) b.append("> ").append(l).append("  \n");
+                b.append("\n");
+            }
+        }
+        cpp23Sites(b, wire, null);
+
+        // Dynamic comparisons on the same subject may also match this type.
+        Set<String> subjects = new LinkedHashSet<>();
+        for (TypeSite x : index.typeSitesWithWire(wire)) {
+            if (x.use().kind() == UseKind.COMPARE) subjects.add(rootOf(x.use().loc().file()) + "\0" + x.use().subject());
+        }
+        List<TypeSite> dyn = index.dynamicComparisons().stream()
+                .filter(x -> subjects.contains(rootOf(x.use().loc().file()) + "\0" + x.use().subject())).toList();
+        if (!dyn.isEmpty()) {
+            b.append("**Dynamic comparisons** (may also match; the type is known only at run time)\n\n");
+            for (TypeSite x : dyn) {
+                b.append("- `").append(x.use().function()).append("`: `").append(x.use().subject()).append(' ')
+                        .append(x.use().op()).append(' ').append(x.use().text()).append("` — ").append(link(x.use().loc())).append("\n");
+            }
+            b.append("\n");
+        }
+
+        List<MessageIdDef> legacy = index.definitionsWithLiteral(wire);
+        if (legacy.isEmpty()) {
+            b.append("No legacy counterpart in the index.\n");
+        } else {
+            b.append("**Legacy counterpart**\n\n");
+            Set<String> seen = new LinkedHashSet<>();
+            for (MessageIdDef d : legacy) {
+                b.append("- `").append(d.macroName()).append("` — ").append(link(d.loc()));
+                if (seen.add(d.macroName())) {
+                    int handlers = index.entriesFor(d.macroName()).size();
+                    b.append(" — ").append(handlers).append(handlers == 1 ? " map entry" : " map entries");
+                }
+                b.append("\n");
+            }
+        }
+        return b.toString();
+    }
+
+    private Path rootOf(Path file) {
+        for (Path r : index.roots()) {
+            Path abs = r.toAbsolutePath().normalize();
+            if (file.startsWith(abs)) return abs;
+        }
+        return file.getRoot();
+    }
+
+    /** Appends the C++23 compare and send sites of a wire name; nothing when there are none. */
+    private void cpp23Sites(StringBuilder b, String wire, String heading) {
+        List<TypeSite> sites = index.typeSitesWithWire(wire);
+        if (sites.isEmpty()) return;
+        if (heading != null) {
+            b.append("**").append(heading).append("**: ");
+            List<String> consts = index.typeConstantsWithWire(wire).stream()
+                    .map(c -> "`" + c.qualifiedName() + "` " + link(c.loc())).toList();
+            b.append(consts.isEmpty() ? "literal `\"" + wire + "\"`" : String.join(", ", consts)).append("\n\n");
+        }
+        List<TypeSite> compares = sites.stream().filter(x -> x.use().kind() == UseKind.COMPARE).toList();
+        List<TypeSite> sends = sites.stream().filter(x -> x.use().kind() == UseKind.SEND).toList();
+        b.append("**Compared in (").append(compares.size()).append(")**\n\n");
+        for (TypeSite x : compares) {
+            b.append("- `").append(x.use().function() == null ? "(file scope)" : x.use().function()).append("`: `")
+                    .append(x.use().subject()).append(' ').append(x.use().op()).append(' ').append(x.use().text())
+                    .append("` — ").append(link(x.use().loc())).append("\n");
+        }
+        b.append("\n**Sent from (").append(sends.size()).append(")**\n\n");
+        for (TypeSite x : sends) {
+            b.append("- `").append(x.use().function() == null ? "(file scope)" : x.use().function()).append("` — ")
+                    .append(link(x.use().loc())).append("\n");
+        }
+        long other = sites.size() - compares.size() - sends.size();
+        if (other > 0) b.append("\nOther uses: ").append(other).append("\n");
+        b.append("\n");
+    }
+
+    private String legacyHover(String name) {
         StringBuilder b = new StringBuilder();
         String wire = wireLiteral(name);
         b.append("**").append(name).append("**");
@@ -346,6 +534,39 @@ public final class MessageInfo {
                         m.family().token() + " map, base " + m.baseClassName() + ", " + m.entries().size() + " entries"));
             }
         }
+        // C++23: msg:: constants, literal types no constant spells, and hubs (classes that test types).
+        for (TypeConstDef c : index.typeConstants()) {
+            if (c.qualifiedName().toLowerCase(Locale.ROOT).contains(q) || c.wire().toLowerCase(Locale.ROOT).contains(q)) {
+                out.add(new Symbol(c.qualifiedName(), SymbolKind.MESSAGE, c.loc(), "\"" + c.wire() + "\" (C++23)"));
+            }
+        }
+        Map<String, List<TypeSite>> literalTypes = new TreeMap<>();
+        Map<String, List<TypeSite>> hubs = new TreeMap<>();
+        for (TypeSite x : index.typeSites()) {
+            if (x.wire() != null && x.use().form() == TypeForm.LITERAL && index.typeConstantsWithWire(x.wire()).isEmpty()) {
+                literalTypes.computeIfAbsent(x.wire(), k -> new ArrayList<>()).add(x);
+            }
+            String fn = x.use().function();
+            if (x.use().kind() == UseKind.COMPARE && fn != null && fn.contains("::")) {
+                hubs.computeIfAbsent(fn.substring(0, fn.lastIndexOf("::")), k -> new ArrayList<>()).add(x);
+            }
+        }
+        literalTypes.forEach((wire, sites) -> {
+            if (!wire.toLowerCase(Locale.ROOT).contains(q)) return;
+            long cmp = sites.stream().filter(x -> x.use().kind() == UseKind.COMPARE).count();
+            TypeSite first = sites.stream().filter(x -> x.use().kind() == UseKind.COMPARE).findFirst().orElse(sites.getFirst());
+            out.add(new Symbol("\"" + wire + "\"", SymbolKind.MESSAGE, first.use().loc(),
+                    "literal type (C++23): " + cmp + " compare, " + (sites.size() - cmp) + " other"));
+        });
+        hubs.forEach((cls, sites) -> {
+            if (!cls.toLowerCase(Locale.ROOT).contains(q) || index.maps().stream().anyMatch(m -> m.className().equals(cls))) return;
+            Set<String> fns = new LinkedHashSet<>();
+            sites.forEach(x -> fns.add(x.use().function()));
+            SourceLoc loc = fns.stream().flatMap(f -> index.functionsNamed(f).stream()).map(FunctionDef::loc)
+                    .findFirst().orElse(sites.getFirst().use().loc());
+            out.add(new Symbol(cls, SymbolKind.HUB, loc, "C++23 hub: " + sites.size() + " type tests in "
+                    + String.join(", ", fns.stream().map(f -> f.substring(f.lastIndexOf("::") + 2)).toList())));
+        });
         return out.size() > limit ? out.subList(0, limit) : out;
     }
 }

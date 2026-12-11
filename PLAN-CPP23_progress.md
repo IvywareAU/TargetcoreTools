@@ -1,0 +1,152 @@
+# PLAN-CPP23_progress.md — progress on PLAN-CPP23.md (N1, A1–A3, N2/N3, V2)
+
+Progress on `PLAN-CPP23.md` is recorded here; the plan's Milestones table carries only each
+phase's Status. Newest phase last.
+
+## Setup (11 Dec 2026)
+
+- **TargetcoreTools:** branch `cpp23-plan` (from `master` at `2d2dbad`). The plan itself is commit
+  `703cda8`; N1, A1 and A2 are **uncommitted** on that branch as of this writing.
+- **libtargetcore (A2, A3):** git worktree `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23-attach`, branch
+  `attach-v2`, from `master` at `18457cef`. The main `C++23` tree has another session's
+  uncommitted work (`libtargetcore/tests/CMakeLists.txt`, `test_gateway.cpp`), so nothing there is
+  touched. A2's changes are **uncommitted** on `attach-v2`; nothing is merged or pushed.
+- **Linux:** the Ubuntu VirtualBox VM (`alex@192.168.1.50`, user's choice, 11 Dec 2026; settles the
+  plan's open question "WSL or the VPS?"). Trees go to `~/claude-matrix/<dir>` only.
+- **Windows C++ toolchain:** VS 2026 only, through `vswhere -version "[18.0,19.0)"`. Since an update at
+  02:03 on 11 Dec 2026 the VS 18 instance reports `isComplete: false, isLaunchable: false`; vswhere
+  then needs `-all -prerelease` to see it. Its compiler (cl 19.52) works. The TargetcoreTools
+  `buildNatives` task (natives/build-natives.ps1, no `-all`) fails when forced to rerun; it is
+  UP-TO-DATE otherwise. **Owed:** a VS Installer repair/resume.
+
+## Decisions
+
+| # | Question | Settled |
+|---|---|---|
+| 1 | Dialect detection | From the include graph: a file reaching `targetcore/rt.hpp` is C++23, one reaching `P2PeerHub.h` legacy, else NONE. `#include "a/b.hpp"` matches any scanned file ending in `a/b.hpp` (covers Calculator's `src/`-relative includes) |
+| 2 | What the dialect gates | Only the ambiguous patterns: `.topic` literal comparisons, `send(dst, "x", …)`, and dynamic comparisons. `msg::` constants and `msg::X` uses count in every file (web.hpp, which holds the constants, includes no rt.hpp) |
+| 3 | Send sites | Any `msg::` constant passed as a call argument (tools/web never calls the plan's `set_root(msg::X)`; its sends are `new_message`, `relay`, `tell_view`) |
+| 4 | One symbol per wire name | Symbols are `P2Pmsg_X`, `msg::x` or a quoted literal `"x"`; all resolve through the wire name. Definition goes to the symbol's own dialect; references and hover cross both |
+| 5 | A1 carrier | `AsynchronousFileChannel` on `\\.\pipe\kgn-attach-<pid>` (a synchronous handle would block writes behind the pending read); a pure translator (`KgnAttach`) maps v1 lines to the adapter's requests |
+| 6 | v1 threads | Without `pumps`, a hub is a thread (id = its uid) |
+| 7 | A2 negotiation | Every client is still greeted with `hello kgn-attach 1`; a client that sends `hello 2` gets v2. v1 clients need no change |
+| 8 | Runtime events | `post` (runtime::deliver), `handle` (hub::drain, before on_message), `send`/`refused` (hub_graph::post), `faulted`. One relaxed load per event point when no v2 client watches; a worker only copies the frame's bytes into a bounded queue; the agent's formatter thread decodes |
+| 9 | Observing a program that never calls `serve()` (webd) | `KGN_ATTACH` set (and not `0`) makes `hub_graph` serve an agent for the whole runtime. `1` = default endpoint, else a name or a path. A program calling `serve()` on that graph replaces it. Unset = nothing starts |
+| 10 | Linux carrier | AF_UNIX stream socket at `$XDG_RUNTIME_DIR/<endpoint>` (else `/tmp`), or the endpoint itself when absolute; mode 0600 set before `listen()`; a stale socket (connect refused) is replaced, a live one is not |
+| 11 | Reaching the VM from the Windows adapter | `ssh -L 127.0.0.1:<port>:<socket path>` and attach with `"tcp"`; no JDK on the VM, and the agent never listens on TCP itself |
+
+## Phases
+
+### N1. C++23 dialect and navigation — Done (11 Dec 2026)
+
+**Built (core/, lsp/):** `Model` (Dialect, Include, TypeConstDef, TypeUse, TypeForm), `CppFileScanner`
+(includes, namespaces, `msg::` constants, comparisons either operand order, sends, topic literals,
+dynamic tests, pending subjects), `Index` (dialects, TypeSite resolution, wire lookups), `MessageInfo`
+(occurrence text, `definitionSites`, cross-dialect references and hover, C++23 workspace symbols),
+`IndexCommand` (C++23 section), LSP definition/hover ranges by text, rename refused for C++23 symbols.
+
+**Gate (CLAUDE.md's C++23 table; every number asserted, none changed):**
+
+| | Expected | Indexed |
+|---|---|---|
+| tools/web .cpp files | 34 | 34 |
+| `msg::` constants | 24 | 24 (all `web::msg` in web.hpp) |
+| comparisons against them | 29 (22 `==`, 7 `!=`) | 29 (22, 7): web_hubs 11, web_view 6, web_gate 5, web_sess 5, web_acme_hub 1, web_cert 1 |
+| distinct types compared | 23; `wt_datagram` never | 23; only `msg::wt_datagram` never |
+| Calculator literal topic comparisons | 10 over 9 topics | 10 in src/hub/hubs.cpp over ann, boot, display, error, glyph, key, mem, memval, press |
+| Calculator dynamic | 1 (`topic_`) | 1: `m.topic != topic_` in `leaf_hub::handle` |
+| shared web wire names | 19 | 19 link to P2PeerWeb's WebMsg.h; the other 5 have none |
+
+Also checked by hand and asserted: tools/web has 0 dynamic comparisons, 0 unresolved `msg::`
+references, 0 literal type comparisons (web_view's `u"tree.snapshot"` is JSON, correctly not indexed).
+Tests: `Cpp23DialectTest` 9, `Cpp23CorpusGateTest` 4, `LspCpp23GateTest` 7; legacy `CorpusGateTest`
+and `LspCorpusGateTest` unchanged and green.
+
+**Known:** 14 tools/web files have tree-sitter syntax errors (C++23 constructs the grammar does not
+parse fully); counts are exact here, but a future file could hide a comparison in an ERROR node.
+
+### A1. Pipe carrier — Done (11 Dec 2026)
+
+**Built (core/debug, dap/, vscode/):** `PipeDebugLink`, the translator (`KgnAttach`), session accepts
+kgn-attach 1 and 2, v1 actions (`handle` = delivery; `forward`/`up` = hops), a recent-traffic ring and
+`follow <topic|seq>` in the debug console, hubs-as-threads from `tree`, attach args `pid`/`pipe`,
+a VS Code process picker for `\\.\pipe\kgn-attach-*`.
+
+**Gate (`DapPipeGateTest`, real DAP server, unmodified Calculator `build\windows-msvc-debug\calculator.exe`):**
+145 hubs as threads (distinct ids); a `WM_CHAR` key press followed hop by hop, three attach/detach
+cycles (keys 7, 8, 9), calculator.exe alive throughout and closed cleanly:
+
+```
+key {payload=7} from calc.keyboard.key_7 to calc.alu, 2 hop(s), handled at calc.alu
+  #2      calc.keyboard.key_7  send     next calc.keyboard
+  #3      calc.keyboard        forward  next calc
+  #4      calc                 forward  next calc.alu
+  #5      calc.alu             handle
+```
+
+`DebugSessionTest` changed on purpose: it asserted that a v1 hello is refused, which A1 reverses; it
+now asserts v1 and v2 accepted, v3 and another protocol refused.
+
+### A2. kgn-attach 2, observe — Done (11 Dec 2026)
+
+**Built, libtargetcore (`attach-v2`):** `rt.hpp/.cpp` (tracer hook, `hubs()` snapshot, events in
+`deliver` and `drain`), `graph.hpp/.cpp` (`send`/`refused` in `post`, the environment agent),
+`attach.hpp/.cpp` (protocol core split from the carriers, v2, `pumps`, the formatter, `decode()` of
+image fields, the AF_UNIX carrier, `from_environment`), `tests/test_attach.cpp` (+4 cases on both
+platforms, +1 Linux-only), `tests/attach_serve.cpp` (a program serving the agent until stdin closes;
+not a ctest test). `options`, `message_event` and `trace_event` members got default initializers
+(GCC's `-Wmissing-field-initializers`; MSVC does not warn).
+
+**Built, TargetcoreTools:** `KgnAttach` asks for v2 and falls back to v1, `KgnAttachLink` (shared
+stream base), `PipeDebugLink` on it, `SocketDebugLink` (Unix socket and TCP), attach args
+`socket`/`tcp`, VS Code schema and README.
+
+**Gate:**
+
+- **webd on Linux, no change to its code** (`DapKgnAttach2GateTest.webdOnLinuxIsTracedWithNoChangeToItsCode`,
+  `TARGETCORE_A2_VM=alex@192.168.1.50`): webd from the branch's linux-gcc-debug build, started by
+  `~/claude-matrix/a2-webd.sh` with `KGN_ATTACH=~/claude-matrix/a2-run/webd.sock` on 127.0.0.1:18191;
+  attached from Windows over `ssh -L`. 14 hubs as threads (`Root pump 4096 [web::root_hub] queue=0`,
+  `Root.Web [web::gate_hub]`, `Root.Web.Vhost [web::vhost_hub]`, …). One curl (Host `localhost`; the
+  sample site answers only `alpha.example` and `localhost`) gave
+  `→ Root.Web.Vhost handle WebRequest {… request/method=GET, request/path=/index.html, request/headers/host=localhost:18191 …}`,
+  and `follow WebRequest` showed `alpha.Rate send → alpha.Route post → alpha.Route handle`. webd
+  served after detach; the test stopped it and removed nothing it did not create.
+- **kademlia-cpp-gui still attaches:** `kgn_gen --attach` (its LiveAttachClient; the Debug build of
+  5 Dec 2026 — the Release build of 16 Nov predates `--attach`) read `attach_serve`'s tree and
+  messages, exit 0, from the same agent the adapter used at v2 (`DapKgnAttach2GateTest.attachServe…`).
+  That test also shows v2 over the Windows pipe: pumps as threads and
+  `→ demo.a handle Tick {n=2, note=from attach_serve}`.
+- **Unmodified Calculator** still passes the A1 gate: it refuses `hello 2`, the link stays on v1.
+
+**Suites:**
+
+| Suite | Result |
+|---|---|
+| libtargetcore `windows-msvc-debug`, final tree | 117/117 (web.tls/quic/h3/h2 skipped by design on that leg) |
+| libtargetcore `linux-gcc-debug` on the VM, final tree (`~/claude-matrix/a2`) | 142/142 |
+| `targetcore.attach` | 8 cases on each platform |
+| TargetcoreTools `gradlew build` | 118 tests, 0 failed, 1 skipped (the webd VM gate, run separately with `TARGETCORE_A2_VM`: passed) |
+
+**Not done in A2, owed:** the _NextStep repo's own records (PROGRESS.md, docs/decisions.md) for the
+`attach-v2` changes; the other Linux presets (only `linux-gcc-debug` ran, which CLAUDE.md's
+"a Linux preset" allows); `follow` reports "0 hop(s)" for a graph `send` (send is not counted as a
+hop so Calculator's count stays right — cosmetic); a `this-escape` javac warning in `KgnAttachLink`.
+
+### A3. Break, step, edit, inject — Not started
+
+### N2/N3. Diagnostics, containers, live hover — Not started
+
+### V2. Visual Studio for C++23 — Not started (needs PLAN.md Phase 6)
+
+## How to rerun the gates
+
+- N1: `.\gradlew.bat :core:test --tests "*Cpp23*"` and `:lsp:test --tests "*LspCpp23*"`;
+  `java -jar app\build\libs\targetcore-tools.jar index C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23\tools\web`.
+- A1: `.\gradlew.bat :dap:test --tests "*DapPipeGateTest"` (opens a calculator window for a few seconds).
+- A2, Windows: build `attach_serve` in the worktree (`build\windows-msvc-debug`), then
+  `.\gradlew.bat :dap:test --tests "*DapKgnAttach2GateTest"`.
+- A2, Linux: the VM must hold the branch's linux-gcc-debug build in `~/claude-matrix/a2` and
+  `~/claude-matrix/a2-webd.sh`; then `TARGETCORE_A2_VM=alex@192.168.1.50` with the same Gradle command.
+- libtargetcore suites: `ctest --preset windows-msvc-debug` in the worktree (VS 2026 environment);
+  on the VM `~/claude-matrix/a2-gcc.sh` (log `~/claude-matrix/a2-gcc-debug.log`).

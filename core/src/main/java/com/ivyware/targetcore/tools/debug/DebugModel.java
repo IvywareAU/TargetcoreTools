@@ -33,6 +33,11 @@ public final class DebugModel {
     /** The protocol name and version this adapter speaks. */
     public static final String PROTOCOL = "kgn-attach";
     public static final int VERSION = 2;
+    /**
+     * The versions it accepts: 2 (the legacy debug hub, debug-hub-v0..v2.md) and 1 (the C++23
+     * attach agent over its pipe, through {@link PipeDebugLink}; PLAN-CPP23.md A1).
+     */
+    public static final Set<Integer> VERSIONS = Set.of(1, 2);
 
     public record Hello(String protocol, int version, long pid, String exe, String root) {
         static Optional<Hello> of(Record r) {
@@ -96,9 +101,20 @@ public final class DebugModel {
                     r.field(5), parseFields(r.field(6)), r.field(6), r.field(7), r.field(8)));
         }
 
-        /** A delivery (one per message), as opposed to a {@code route} hop. */
+        /**
+         * A delivery (one per message), as opposed to a hop: {@code dispatch}/{@code inline} from
+         * the legacy debug hub, {@code handle} from a kgn-attach 1 program.
+         */
         public boolean isDelivery() {
-            return action.equals("dispatch") || action.equals("inline");
+            return action.equals("dispatch") || action.equals("inline") || action.equals("handle");
+        }
+
+        /**
+         * A hop on the way to the receiver: {@code route} from the legacy debug hub,
+         * {@code forward} (down the tree) and {@code up} (to the parent) from a kgn-attach 1 program.
+         */
+        public boolean isHop() {
+            return action.equals("route") || action.equals("forward") || action.equals("up");
         }
     }
 

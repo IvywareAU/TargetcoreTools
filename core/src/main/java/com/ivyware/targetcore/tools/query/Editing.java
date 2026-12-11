@@ -98,6 +98,9 @@ public final class Editing {
      * @throws IllegalArgumentException if the ID is unknown or the new name is not usable
      */
     public RenameResult rename(String id, String newName) {
+        if (MessageInfo.isCpp23Symbol(id)) {
+            throw new IllegalArgumentException("renaming C++23 message types (" + id + ") is not supported");
+        }
         if (!info.isKnown(id)) throw new IllegalArgumentException(id + " is not a known message ID");
         if (!IDENT.matcher(newName).matches()) throw new IllegalArgumentException("'" + newName + "' is not a C++ identifier");
         if (!newName.startsWith(CppFileScanner.ID_PREFIX)) {

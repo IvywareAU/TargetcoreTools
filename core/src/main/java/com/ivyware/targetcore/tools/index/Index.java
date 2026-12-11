@@ -1,6 +1,11 @@
 package com.ivyware.targetcore.tools.index;
 
 import com.ivyware.targetcore.tools.index.Model.ClassDecl;
+import com.ivyware.targetcore.tools.index.Model.Dialect;
+import com.ivyware.targetcore.tools.index.Model.Include;
+import com.ivyware.targetcore.tools.index.Model.TypeConstDef;
+import com.ivyware.targetcore.tools.index.Model.TypeForm;
+import com.ivyware.targetcore.tools.index.Model.TypeUse;
 import com.ivyware.targetcore.tools.index.Model.FieldConstDef;
 import com.ivyware.targetcore.tools.index.Model.FileScan;
 import com.ivyware.targetcore.tools.index.Model.FunctionDef;
@@ -20,6 +25,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -59,6 +65,29 @@ public final class Index {
     private final List<FieldConstDef> fieldConsts;
     private final Map<Path, List<RecordAccess>> accessesByFile;
     private final Map<String, List<MethodDecl>> methodsByName;
+    private final Map<Path, Dialect> dialects;
+    private final List<TypeConstDef> typeConsts;
+    private final Map<String, List<TypeConstDef>> typeConstsByKey;
+    private final Map<String, List<TypeConstDef>> typeConstsByWire;
+    private final Map<Path, List<TypeConstDef>> typeConstsByFile;
+    private final List<TypeSite> typeSites;
+    private final Map<String, List<TypeSite>> typeSitesByWire;
+    private final Map<Path, List<TypeSite>> typeSitesByFile;
+
+    /** The include whose presence makes a file C++23. */
+    public static final String CPP23_MARKER = "targetcore/rt.hpp";
+    /** The include whose presence makes a file legacy. */
+    public static final String LEGACY_MARKER = "P2PeerHub.h";
+
+    /**
+     * A C++23 type site with its wire name: a constant's literal, or the literal itself. {@code wire}
+     * is null for a DYNAMIC comparison and for a {@code msg::X} with no constant in the index.
+     */
+    public record TypeSite(TypeUse use, String wire) {
+        public boolean unresolved() {
+            return wire == null && use.form() == TypeForm.CONSTANT;
+        }
+    }
 
     /** Builds an index from per-file scans. {@code extraWarnings} are added to the scans' own. */
     public Index(List<Path> roots, List<FileScan> scans, List<Warning> extraWarnings) {
@@ -101,7 +130,7 @@ public final class Index {
             cls.putIfAbsent(c.name(), c);
         }
         this.classesByName = cls;
-        this.warnings = List.copyOf(w);
+        List<Warning> warnings = w;
 
         List<IdUse> us = new ArrayList<>();
         Map<Path, List<IdUse>> ubf = new LinkedHashMap<>();
@@ -137,6 +166,154 @@ public final class Index {
         this.fieldConsts = List.copyOf(fc.values());
         this.accessesByFile = abf;
         this.methodsByName = mbn;
+
+        // ---- C++23 line -------------------------------------------------------------------------
+        this.dialects = dialects(scans);
+        this.typeConsts = scans.stream().flatMap(f -> f.typeConsts().stream()).toList();
+        this.typeConstsByKey = typeConsts.stream().collect(Collectors.groupingBy(
+                TypeConstDef::key, TreeMap::new, Collectors.toUnmodifiableList()));
+        this.typeConstsByWire = typeConsts.stream().collect(Collectors.groupingBy(
+                TypeConstDef::wire, TreeMap::new, Collectors.toUnmodifiableList()));
+        this.typeConstsByFile = typeConsts.stream().collect(Collectors.groupingBy(
+                c -> c.loc().file(), LinkedHashMap::new, Collectors.toUnmodifiableList()));
+        List<Warning> tw = new ArrayList<>();
+        typeConstsByKey.forEach((key, defs) -> {
+            if (defs.stream().map(TypeConstDef::wire).distinct().count() > 1) {
+                tw.add(new Warning(defs.get(1).loc(), key + " is defined with different wire names: "
+                        + defs.stream().map(x -> "\"" + x.wire() + "\" at " + x.loc()).toList()));
+            }
+        });
+        List<TypeSite> sites = new ArrayList<>();
+        for (FileScan f : scans) {
+            boolean cpp23 = dialectOf(f.file()).cpp23();
+            for (TypeUse u : f.typeUses()) {
+                if (u.cpp23Only() && !cpp23) continue;
+                String wire = switch (u.form()) {
+                    case CONSTANT -> {
+                        List<TypeConstDef> c = typeConstsByKey.getOrDefault(u.ref(), List.of());
+                        yield c.isEmpty() ? null : c.getFirst().wire();
+                    }
+                    case LITERAL -> u.ref();
+                    case DYNAMIC -> null;
+                };
+                sites.add(new TypeSite(u, wire));
+            }
+        }
+        this.typeSites = List.copyOf(sites);
+        this.typeSitesByWire = typeSites.stream().filter(x -> x.wire() != null).collect(Collectors.groupingBy(
+                TypeSite::wire, TreeMap::new, Collectors.toUnmodifiableList()));
+        this.typeSitesByFile = typeSites.stream().collect(Collectors.groupingBy(
+                x -> x.use().loc().file(), LinkedHashMap::new, Collectors.toUnmodifiableList()));
+        if (!tw.isEmpty()) {
+            List<Warning> all = new ArrayList<>(warnings);
+            all.addAll(tw);
+            this.warnings = List.copyOf(all);
+        } else {
+            this.warnings = List.copyOf(warnings);
+        }
+    }
+
+    /**
+     * Each file's dialect: it includes {@link #CPP23_MARKER} or {@link #LEGACY_MARKER} itself, or
+     * through an indexed header. {@code #include "a/b.hpp"} resolves to every scanned file whose
+     * path ends in {@code a/b.hpp}, which covers includes relative to the file and to a project
+     * include folder ({@code src/}). A header outside the index counts by its include text only.
+     */
+    private static Map<Path, Dialect> dialects(List<FileScan> scans) {
+        Map<Path, String> norm = new LinkedHashMap<>();
+        for (FileScan f : scans) norm.put(f.file(), "/" + f.file().toString().replace('\\', '/').toLowerCase(Locale.ROOT));
+        Map<Path, Set<Path>> edges = new LinkedHashMap<>();
+        Map<Path, boolean[]> marks = new LinkedHashMap<>(); // [cpp23, legacy]
+        for (FileScan f : scans) {
+            boolean[] m = new boolean[2];
+            Set<Path> to = new java.util.LinkedHashSet<>();
+            for (Include inc : f.includes()) {
+                String p = inc.path().replace('\\', '/');
+                String lower = p.toLowerCase(Locale.ROOT);
+                if (lower.equals(CPP23_MARKER) || lower.endsWith("/" + CPP23_MARKER)) m[0] = true;
+                String base = lower.substring(lower.lastIndexOf('/') + 1);
+                if (base.equals(LEGACY_MARKER.toLowerCase(Locale.ROOT))) m[1] = true;
+                String suffix = "/" + lower.replaceFirst("^(\\./)+", "");
+                norm.forEach((file, n) -> {
+                    if (!file.equals(f.file()) && n.endsWith(suffix)) to.add(file);
+                });
+            }
+            marks.put(f.file(), m);
+            edges.put(f.file(), to);
+        }
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (var e : edges.entrySet()) {
+                boolean[] m = marks.get(e.getKey());
+                for (Path t : e.getValue()) {
+                    boolean[] tm = marks.get(t);
+                    if (tm[0] && !m[0]) { m[0] = true; changed = true; }
+                    if (tm[1] && !m[1]) { m[1] = true; changed = true; }
+                }
+            }
+        }
+        Map<Path, Dialect> out = new LinkedHashMap<>();
+        marks.forEach((f, m) -> out.put(f, m[0] && m[1] ? Dialect.BOTH : m[0] ? Dialect.CPP23 : m[1] ? Dialect.LEGACY : Dialect.NONE));
+        return out;
+    }
+
+    /** The file's dialect; NONE for a file that is not in the index. */
+    public Dialect dialectOf(Path file) {
+        return dialects.getOrDefault(file, Dialect.NONE);
+    }
+
+    public Map<Path, Dialect> dialects() { return dialects; }
+
+    /** C++23 message type constants ({@code namespace msg}), in file order. */
+    public List<TypeConstDef> typeConstants() { return typeConsts; }
+
+    /** Constants named {@code key} ({@code msg::dispatch}). */
+    public List<TypeConstDef> typeConstantsNamed(String key) {
+        return typeConstsByKey.getOrDefault(key, List.of());
+    }
+
+    public List<TypeConstDef> typeConstantsWithWire(String wire) {
+        return typeConstsByWire.getOrDefault(wire, List.of());
+    }
+
+    public List<TypeConstDef> typeConstantsIn(Path file) {
+        return typeConstsByFile.getOrDefault(file, List.of());
+    }
+
+    /** C++23 type sites that count: constants anywhere, the C++23-only patterns in C++23 files. */
+    public List<TypeSite> typeSites() { return typeSites; }
+
+    public List<TypeSite> typeSitesWithWire(String wire) {
+        return typeSitesByWire.getOrDefault(wire, List.of());
+    }
+
+    public List<TypeSite> typeSitesIn(Path file) {
+        return typeSitesByFile.getOrDefault(file, List.of());
+    }
+
+    /** Comparisons against something that is neither a constant nor a literal. */
+    public List<TypeSite> dynamicComparisons() {
+        return typeSites.stream().filter(x -> x.use().form() == TypeForm.DYNAMIC).toList();
+    }
+
+    /** {@code msg::X} references with no constant in the index. */
+    public List<TypeSite> unresolvedTypeRefs() {
+        return typeSites.stream().filter(TypeSite::unresolved).toList();
+    }
+
+    /**
+     * The wire name of a message symbol in any dialect: a legacy ID ({@code P2Pmsg_X}), a C++23
+     * constant ({@code msg::x}) or a literal type written with quotes ({@code "key"}). Null when unknown.
+     */
+    public String wireOf(String symbol) {
+        if (symbol.length() >= 2 && symbol.startsWith("\"") && symbol.endsWith("\"")) {
+            return symbol.substring(1, symbol.length() - 1);
+        }
+        if (symbol.startsWith("msg::")) {
+            return typeConstantsNamed(symbol).stream().map(TypeConstDef::wire).findFirst().orElse(null);
+        }
+        return definitionsOf(symbol).stream().map(MessageIdDef::wireLiteral).filter(l -> l != null).findFirst().orElse(null);
     }
 
     /** Declarations and definitions of {@code Class::name} (or a free function's name). */

@@ -168,10 +168,74 @@ public final class Model {
         }
     }
 
+    // ---- C++23 line (PLAN-CPP23.md N1) ---------------------------------------------------------
+
+    /**
+     * Which line a file belongs to, decided by what it includes (directly or through indexed
+     * headers): {@code targetcore/rt.hpp} is C++23, {@code P2PeerHub.h} is legacy.
+     */
+    public enum Dialect {
+        CPP23, LEGACY, BOTH, NONE;
+
+        /** True when the C++23-only patterns (topic literals, literal sends, dynamic tests) apply. */
+        public boolean cpp23() {
+            return this == CPP23 || this == BOTH;
+        }
+    }
+
+    /** An {@code #include}: its path as written (without quotes or brackets). */
+    public record Include(String path, boolean system, SourceLoc loc) {}
+
+    /**
+     * A C++23 message type constant: {@code inline constexpr std::string_view X = "Wire";} inside
+     * a namespace named {@code msg}.
+     *
+     * @param namespacePath the enclosing namespaces, e.g. {@code web::msg}
+     * @param name          the constant's own name, e.g. {@code dispatch}
+     */
+    public record TypeConstDef(String namespacePath, String name, String wire, SourceLoc loc,
+                               String docComment) {
+        /** The key uses resolve against: {@code msg::dispatch}. */
+        public String key() {
+            return "msg::" + name;
+        }
+
+        public String qualifiedName() {
+            return namespacePath + "::" + name;
+        }
+    }
+
+    /** How a C++23 site names its message type. */
+    public enum TypeForm {
+        /** A {@code msg::X} constant. */
+        CONSTANT,
+        /** A string literal, e.g. {@code m.topic == "key"} or {@code send(dst, "key", ...)}. */
+        LITERAL,
+        /** Anything else, e.g. {@code m.topic != topic_}: the type is not known statically. */
+        DYNAMIC
+    }
+
+    /**
+     * A C++23 message type site.
+     *
+     * @param text     the source text at the site: {@code web::msg::request}, {@code "key"}, or for
+     *                 DYNAMIC the operand the subject is compared against ({@code topic_})
+     * @param ref      CONSTANT: {@code msg::X}; LITERAL: the literal's value (the wire name);
+     *                 DYNAMIC: the operand text
+     * @param kind     COMPARE, SEND or USE ({@link UseKind#HANDLER} is never used here)
+     * @param op       {@code ==} or {@code !=} for COMPARE, else ""
+     * @param subject  for COMPARE, the operand on the other side ({@code type}, {@code m.topic}), else ""
+     * @param cpp23Only true when the pattern only counts in a C++23 file (topic literals, literal
+     *                 sends, dynamic comparisons); {@code msg::} constants count everywhere
+     */
+    public record TypeUse(String text, TypeForm form, String ref, UseKind kind, String op, String subject,
+                          SourceLoc loc, int offset, String function, boolean cpp23Only) {}
+
     /** What one file contributed to the index. */
     public record FileScan(Path file, boolean hasSyntaxErrors, List<MessageIdDef> idDefs,
                            List<MapDef> maps, List<MapDecl> decls, List<ClassDecl> classes,
                            List<Warning> warnings, List<IdUse> uses, List<FunctionDef> functions,
                            List<StructDef> structs, List<FieldConstDef> fieldConsts,
-                           List<RecordAccess> accesses, List<MethodDecl> methods) {}
+                           List<RecordAccess> accesses, List<MethodDecl> methods,
+                           List<Include> includes, List<TypeConstDef> typeConsts, List<TypeUse> typeUses) {}
 }

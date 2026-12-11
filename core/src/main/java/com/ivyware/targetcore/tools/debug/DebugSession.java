@@ -54,9 +54,12 @@ public final class DebugSession implements AutoCloseable {
 
     /** How many {@code route} records are kept for hop stacks (v1 §5). */
     static final int ROUTE_HISTORY = 512;
+    /** How many traffic records of any action are kept for {@link #follow}. */
+    static final int TRAFFIC_HISTORY = 4096;
 
     private final DebugLink link;
     private final Deque<Traffic> routes = new ArrayDeque<>();
+    private final Deque<Traffic> recent = new ArrayDeque<>();
     private final Index index;
     private Hello hello;
     private Set<String> caps = Set.of();
@@ -74,9 +77,9 @@ public final class DebugSession implements AutoCloseable {
         List<Record> reply = call(DebugModel.HELLO, "");
         hello = reply.stream().map(Hello::of).flatMap(Optional::stream).findFirst()
                 .orElseThrow(() -> new DebugException("no hello in reply: " + reply));
-        if (!hello.protocol().equals(DebugModel.PROTOCOL) || hello.version() != DebugModel.VERSION) {
+        if (!hello.protocol().equals(DebugModel.PROTOCOL) || !DebugModel.VERSIONS.contains(hello.version())) {
             throw new DebugException("node speaks " + hello.protocol() + " " + hello.version()
-                    + ", this adapter speaks " + DebugModel.PROTOCOL + " " + DebugModel.VERSION);
+                    + ", this adapter speaks " + DebugModel.PROTOCOL + " " + DebugModel.VERSIONS);
         }
         caps = DebugModel.caps(reply);
         return hello;
@@ -194,7 +197,11 @@ public final class DebugSession implements AutoCloseable {
     private void deliver(List<Record> records, TrafficListener listener) {
         for (Record r : records) {
             Traffic.of(r).ifPresent(t -> {
-                if (t.action().equals("route")) remember(t);
+                if (t.isHop()) remember(t);
+                synchronized (recent) {
+                    recent.addLast(t);
+                    while (recent.size() > TRAFFIC_HISTORY) recent.removeFirst();
+                }
                 listener.onTraffic(new TrafficEvent(t, definitionOf(t.topic())));
             });
             Dropped.of(r).ifPresent(d -> listener.onDropped(d.count()));
@@ -206,6 +213,61 @@ public final class DebugSession implements AutoCloseable {
             routes.addLast(t);
             while (routes.size() > ROUTE_HISTORY) routes.removeFirst();
         }
+    }
+
+    /** Every traffic record seen while watching, oldest first (at most {@link #TRAFFIC_HISTORY}). */
+    public List<Traffic> recentTraffic() {
+        synchronized (recent) {
+            return List.copyOf(recent);
+        }
+    }
+
+    /**
+     * One message's way through the program, from the traffic seen while watching: its send (or
+     * the first record seen of it), each hop, and its delivery or refusal. {@code what} is a
+     * sequence number or a topic; a topic picks the latest message with that topic. The message
+     * is told apart by source, destination, topic and payload: kgn-attach 1 carries no message ID,
+     * so two identical messages in flight at once would interleave. Empty when nothing matches.
+     */
+    public List<Traffic> follow(String what) {
+        List<Traffic> all = recentTraffic();
+        int anchor = -1;
+        if (what.matches("\\d+")) {
+            long seq = Long.parseLong(what);
+            for (int i = 0; i < all.size(); i++) if (all.get(i).seq() == seq) anchor = i;
+        } else {
+            for (int i = all.size() - 1; i >= 0 && anchor < 0; i--) {
+                Traffic t = all.get(i);
+                if (t.topic().equals(what) && t.action().equals("send")) anchor = i;
+            }
+            for (int i = all.size() - 1; i >= 0 && anchor < 0; i--) if (all.get(i).topic().equals(what)) anchor = i;
+        }
+        if (anchor < 0) return List.of();
+        Traffic a = all.get(anchor);
+        int start = anchor;
+        if (!a.action().equals("send")) {
+            // Walk back to the first record of this message (its send, or the earliest hop seen).
+            for (int i = anchor - 1; i >= 0; i--) {
+                Traffic t = all.get(i);
+                if (!sameMessage(t, a)) continue;
+                if (t.isDelivery() || t.action().equals("refused")) break; // an earlier message like it
+                start = i;
+                if (t.action().equals("send")) break;
+            }
+        }
+        List<Traffic> out = new ArrayList<>();
+        for (int i = start; i < all.size(); i++) {
+            Traffic t = all.get(i);
+            if (!sameMessage(t, a)) continue;
+            out.add(t);
+            if (t.isDelivery() || t.action().equals("refused")) break;
+        }
+        return out;
+    }
+
+    private static boolean sameMessage(Traffic x, Traffic y) {
+        return x.topic().equals(y.topic()) && x.src().equals(y.src()) && x.dst().equals(y.dst())
+                && x.rawFields().equals(y.rawFields());
     }
 
     /** The {@code route} records seen while watching, oldest first (at most {@link #ROUTE_HISTORY}). */

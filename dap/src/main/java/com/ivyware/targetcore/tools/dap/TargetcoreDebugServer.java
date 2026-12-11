@@ -132,6 +132,15 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         return CompletableFuture.completedFuture(caps);
     }
 
+    /**
+     * The adapter only attaches. Visual Studio's Debug Adapter Host may send the session's JSON as a
+     * launch request, so a launch is the same attach.
+     */
+    @Override
+    public CompletableFuture<Void> launch(Map<String, Object> raw) {
+        return attach(raw);
+    }
+
     @Override
     public CompletableFuture<Void> attach(Map<String, Object> raw) {
         return CompletableFuture.runAsync(() -> {
@@ -147,7 +156,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 console = new DebugConsole(s);
                 if (s.canBreak()) breaks = new BreakController(s, index, breakListener());
                 console("attached to " + hello.exe() + " (pid " + hello.pid() + ", root " + hello.root()
-                        + "), " + String.join(" ", s.caps()) + ". Type 'help' in the debug console."
+                        + ", " + a.target() + ", kgn-attach " + hello.version() + "), " + String.join(" ", s.caps()) + ". Type 'help' in the debug console."
                         + (s.canBreak() ? " Message breakpoints: add a function breakpoint P2Pmsg_X or P2Pmsg_X@hub.address."
                                         : " This node serves no breakpoints (observe only)."));
                 client.initialized();
@@ -172,7 +181,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
         DebugSession s = session;
         if (s == null) return;
         try {
-            List<ThreadInfo> now = DebugConsole.threads(s.pumps());
+            List<ThreadInfo> now = DebugConsole.threads(s);
             var d = DebugConsole.diff(threads, now);
             threads = now;
             d.started().forEach(t -> threadEvent(t, ThreadEventArgumentsReason.STARTED));
@@ -199,7 +208,7 @@ public final class TargetcoreDebugServer implements IDebugProtocolServer {
                 return r;
             }
             try {
-                threads = DebugConsole.threads(s.pumps());
+                threads = DebugConsole.threads(s);
             } catch (DebugException e) {
                 log.println("targetcore-dap: threads: " + e.getMessage());
             }
