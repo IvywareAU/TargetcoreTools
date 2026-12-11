@@ -163,7 +163,8 @@ stalls until it resumes. Linux gates (A2) stay outside VS.
   the C API expose `validate()`, or does the helper link libtargetcore directly?
 - Which programs should serve kgn-attach in production? Only Calculator turns it on today; webd
   does not, and runs as a Linux daemon.
-- How does Claude Code run the Linux gates (A2) from Windows: WSL, or the VPS?
+- Settled (11 Dec 2026): Claude Code runs the Linux gates (A2) in the Ubuntu VM (VirtualBox),
+  not WSL or the VPS; trees go to `~/claude-matrix/<dir>` only (PLAN-CPP23_progress.md, Setup).
 
 **Risks**
 
