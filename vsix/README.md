@@ -94,8 +94,10 @@ On a test node (AlexTest with a flagged Targetcore.dll, or the A3 calculator):
 
 Visual Studio does not start a language server on C++ files, so the extension is the jar's
 client itself: opening a C/C++ file starts `java -jar targetcore-tools.jar lsp` on that file's
-project root (the nearest folder up with a .sln, .slnx or .git; opening a file of another project
-restarts it there). Edits are sent as you type.
+project root (the nearest folder up with a .sln, .slnx or .git, or the outermost folder below it
+with a CMakePresets.json; opening a file of another project restarts it there). Edits are sent as
+you type; an edit to a file of another project than the current one is kept and sent when that
+project's server starts again.
 
 | VS Code | Visual Studio |
 | --- | --- |
@@ -105,6 +107,15 @@ restarts it there). Edits are sent as you type.
 | Go to Definition | F12 (IntelliSense) |
 
 Code lenses, inlay hints, rename and completion have no place in Visual Studio's editor here.
+
+**C++23 programs** (PLAN-CPP23.md V2) work the same way: a `msg::` constant (tools/web) or a bare
+topic literal such as `"key"` in `m.topic == "key"` (Calculator) has a QuickInfo; Find Handlers
+lists its `==`/`!=` topic tests and Find Senders its `send(...)` calls; N2's findings go to the Error
+List. Open the program's CMake folder with Open Folder: its CMakePresets.json makes it the root,
+even inside another repository. The Error List hides Messages by default; turn on "Messages" to see
+N2's Information findings (`unsent`, `uncompared`). A topic that a program only builds into a frame
+(Calculator's `make_frame("shell", ..., "press", ...)`) is not a `send(...)`, so Find Senders lists
+nothing for it; VS Code's References shows that line.
 
 ## Phase 6 gate, step 2
 

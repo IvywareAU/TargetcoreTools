@@ -61,11 +61,13 @@ namespace Ivyware.TargetcoreTools.Vsix
         public void Opened(string path, string text)
         {
             Server s;
+            bool started;
             lock (gate)
             {
                 docs[path] = new Doc { Version = 1, Text = text };
-                s = EnsureServer(path);
+                s = EnsureServer(path, out started);
             }
+            if (started) return; // a new server was just sent every open document of its root, this one too
             Notify(s, "textDocument/didOpen", new JObject
             {
                 ["textDocument"] = new JObject
@@ -85,7 +87,11 @@ namespace Ivyware.TargetcoreTools.Vsix
                 if (d.Text == text) return;
                 d.Text = text;
                 version = ++d.Version;
-                s = server;
+                // Only the server of this file's root gets the edit. After a file of another project
+                // was opened the current server is that project's: the text is kept here, and sent
+                // when an open or a request moves the server back (EnsureServer). An edit never
+                // starts a server, so typing in two projects in turn does not restart the JVM.
+                s = server != null && Under(path, server.Root) ? server : null;
             }
             Notify(s, "textDocument/didChange", new JObject
             {
@@ -100,7 +106,7 @@ namespace Ivyware.TargetcoreTools.Vsix
             lock (gate)
             {
                 if (!docs.Remove(path)) return;
-                s = server;
+                s = server != null && Under(path, server.Root) ? server : null; // another root's server never had it open
             }
             Notify(s, "textDocument/didClose", new JObject { ["textDocument"] = new JObject { ["uri"] = Uri(path) } });
         }
@@ -160,7 +166,7 @@ namespace Ivyware.TargetcoreTools.Vsix
         private async Task<JToken> RequestAsync(string path, string method, JObject args, CancellationToken ct)
         {
             Server s;
-            lock (gate) s = EnsureServer(path);
+            lock (gate) s = EnsureServer(path, out _);
             await s.Ready.ConfigureAwait(false);
             return await s.Rpc.InvokeWithParameterObjectAsync<JToken>(method, args, ct).ConfigureAwait(false);
         }
@@ -185,43 +191,32 @@ namespace Ivyware.TargetcoreTools.Vsix
         // ---- the server process ------------------------------------------------------------
 
         /// <summary>
-        /// The project root of a file: the nearest folder up from it holding a .sln, .slnx or
-        /// .git; else the file's own folder. (Not .vscode: the user profile often has one.) Opening a file of another project
-        /// restarts the server on that root (one project at a time, as one VS Code window).
+        /// The project root of a file (<see cref="ProjectRoot.Of"/>: the .sln/.git folder, or the
+        /// outermost CMakePresets.json folder below it). Opening a file of another project restarts
+        /// the server on that root (one project at a time, as one VS Code window).
         /// </summary>
-        internal static string RootOf(string path)
-        {
-            for (DirectoryInfo d = new FileInfo(path).Directory; d != null; d = d.Parent)
-            {
-                try
-                {
-                    if (d.GetFiles("*.sln").Length > 0 || d.GetFiles("*.slnx").Length > 0
-                        || Directory.Exists(System.IO.Path.Combine(d.FullName, ".git"))
-                        || File.Exists(System.IO.Path.Combine(d.FullName, ".git")))
-                    {
-                        return d.FullName;
-                    }
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            return System.IO.Path.GetDirectoryName(path);
-        }
+        internal static string RootOf(string path) => ProjectRoot.Of(path);
 
         private static bool Under(string path, string root) =>
             path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>Called under the gate.</summary>
-        private Server EnsureServer(string path)
+        /// <summary>
+        /// The server for a file's root, started (and the old one stopped) when the file is of another
+        /// project; <paramref name="started"/> says so. Called under the gate.
+        /// </summary>
+        private Server EnsureServer(string path, out bool started)
         {
+            started = false;
             if (server != null && !server.Process.HasExited && Under(path, server.Root)) return server;
             string root = RootOf(path);
             if (server != null) Stop(server);
             lock (gate) diagnostics.Clear();
             server = Start(root);
-            // Documents of the old root are not re-sent: the new server indexes them from disk;
-            // they are sent again only as they change or reopen.
-            foreach (KeyValuePair<string, Doc> d in docs.Where(e => Under(e.Key, root) && !e.Key.Equals(path, StringComparison.OrdinalIgnoreCase)))
+            started = true;
+            // Every open document of the new root, with its current text, the one that moved the
+            // server here included (a request moves it too, and would otherwise leave that file
+            // unopened, so its later edits were ignored). Documents of other roots are not sent.
+            foreach (KeyValuePair<string, Doc> d in docs.Where(e => Under(e.Key, root)))
             {
                 Notify(server, "textDocument/didOpen", new JObject
                 {

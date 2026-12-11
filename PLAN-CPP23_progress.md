@@ -320,7 +320,7 @@ warnings left are CalcShell's (test fixture; native access is enabled for tests)
 TargetcoreTools `gradlew test --continue --rerun-tasks` (serial): 139 tests, 0 failed, 1 skipped
 (DapKgnAttach2GateTest's VM leg); DapHoldGateTest, DapPipeGateTest, LspLiveCpp23GateTest pass.
 
-### V2. Visual Studio for C++23 — In progress (attach part's gate passed; editor part needs Phase 6 step 2)
+### V2. Visual Studio for C++23 — Done (12 Dec 2026)
 
 Split with the other session by the user (11 Dec 2026): this session the attach part, the editor
 part after Phase 6 step 2 (the native editor extension) exists.
@@ -367,6 +367,72 @@ by UI Automation; keys posted as WM_CHAR. Scripts: scratchpad `v2gate\*.ps1`. Re
   itself (the UI thread stays current). The setting was put back on afterwards.
 So the attach part's gate passes, given that option off; the side-by-side claim in PLAN-CPP23.md
 (V2 specifics) holds only with it, which vsix/README.md's step 6 should say.
+
+**Editor part** (on Phase 6 step 2, 1168e00). The jar already answered C++23 symbols: the client sends
+any position, `targetcore/sites` counts topic tests (`==`/`!=`) as handlers, and diagnostics are
+published workspace-wide. What V2 changed:
+- **Root.** `LanguageService.RootOf` took the nearest .sln/.slnx/.git, so a CMake folder copy with
+  none (build\a3-calculator\src) would index the whole TargetcoreTools repo. Now `ProjectRoot.Of`
+  (a VS-free file): the first .sln/.slnx/.git going up bounds the search, and the OUTERMOST
+  CMakePresets.json folder within it wins (a vendored sub-project with presets does not narrow it,
+  as the other session pointed out). Checked from PowerShell on real paths: Calculator, the copy,
+  tools/web (-> _NextStep\C++23), P2PeerWeb, DspChain, P2PeerLan each root where expected.
+- **Two bugs in step 2's client, found in the VS run.** (1) `Changed`/`Closed` notified the current
+  server whatever the file's root: after web_view.cpp moved the server to _NextStep\C++23, edits to
+  hubs.cpp went there. (2) When a request (hover, Find) restarted the server on another root, the
+  re-sent didOpens skipped the requesting file and nothing else opened it, so its later edits were
+  ignored. Now an edit goes only to the server of its root (else the text is kept; an edit never
+  starts a server, so typing in two projects in turn does not restart the JVM: the other session's
+  preference), and a server started on a root is sent every open document of that root with its
+  current text, the triggering one included.
+
+Gate test `LspCpp23SitesGateTest` (lsp, JSON-RPC as the VSIX sends it, the real corpora), 4 tests:
+- Calculator: every literal topic test in hubs.cpp found from the source (10, over the 9 topics
+  of the table); Find Handlers on each topic lists exactly its test lines; the dynamic
+  `m.topic != topic_` (hubs.cpp:217) is never listed; handlers and senders never share a site
+  and are all among VS Code's references (by line AND column: hubs.cpp:17 holds `m.topic ==
+  "boot"` and `send(.., "boot", ..)`). Hover on `"key"`: compared in alu_hub::handle (hubs.cpp:72),
+  sent from key_hub::handle (26), the dynamic test listed as such; Find Senders on `"key"` = hubs.cpp:26.
+- tools/web: all 24 `msg::` constants of web.hpp asked; their own comparisons sum to the 29, per
+  file web_hubs 11, web_view 6, web_gate 5, web_sess 5, web_acme_hub 1, web_cert 1; 23 constants
+  compared; `wt_datagram` none; `msg::dispatch` lists the legacy map entries as twins.
+- Error List: hubs.cpp opened with `if (m.topic == "v2probe") return;` typed in (in memory)
+  publishes `unsent: "v2probe" ...` (Information) on that line, and nothing once undone. A send
+  would not do: N2 silences `uncompared` in Calculator, since leaf_hub's dynamic test may match
+  any topic.
+
+In VS 2026 (experimental instance, this session's, over DTE + UI Automation; scratchpad
+`v2gate\e5..e8*.ps1`): the copy opened with Open Folder indexed whole (24 files); web_view.cpp opened
+as a loose file roots at _NextStep\C++23 (239 files; no folder opened in the read-only corpus).
+QuickInfo on `"key"` and on `msg::dispatch` shows the jar's text under IntelliSense's, identical to
+the protocol hover. Find Handlers / Senders (counts from the extension's log, its Output pane is not
+reachable over this DTE): "key" 1/1, "boot" 2/1, "press" 1/0, msg::dispatch 1/1 (no twins: P2PeerWeb
+is outside that root). Error List: the probe's `unsent` row at hubs.cpp:27, gone on undo, also when
+typed while the server served _NextStep and brought back by a Find in hubs.cpp (the fix above).
+Notes: VS's Error List hides Messages by default (N2's Information findings are Messages; turned on
+for the check, then off again). After a VSIX reinstall the experimental instance needed
+`devenv /rootSuffix Exp /updateconfiguration` (else "TargetcoreToolsPackage did not load": a stale
+path to the previous install folder).
+Gap (not fixed, needs a jar change): a topic only built into a frame (`make_frame("shell", ..,
+"press", ..)`, calc_tree.cpp:119) is indexed as a literal argument (USE), not a SEND, so Find
+Senders on `"press"` lists nothing; VS Code's References shows that line.
+
+**A1's DapPipeGateTest timing out (found in the full run, fixed in the test harness).** `disconnect`
+timed out (15 s) after a detach cycle in about half the runs (5 of 10), though nothing here touches
+Java and the test had passed at 22:58. Thread dumps taken during the hang (jstack every 1.5 s,
+scratchpad `a1hang\`) showed no thread in `disconnect` and one JSON-RPC listener where two should
+run, and the run's stderr had `IOException: Write end dead` from `PipedInputStream.read` in lsp4j's
+`StreamMessageProducer`. java.io's PipedInputStream throws that when its buffer is empty and the
+thread that last wrote has ended: the adapter's last output event at a detach ("kgn-attach ...
+closed") is written by the kgn-attach reader thread, which then ends; if the client read it before
+the disconnect reply was written, the client's listener died and the reply was never read. A test
+harness race only (the adapter runs on stdio). `DapAttachGateTest.Adapter` (shared by the DAP
+attach gates) now uses java.nio `Pipe`s; DapPipeGateTest then passed 6 runs of 6. The same java.io
+pipes remain in LspHarness, LspCorpusGateTest and DapProtocolTest (no failure seen there yet).
+
+Full suite (`gradlew test --continue --rerun-tasks`, serial): 149 tests, 0 failed, 1 skipped
+(DapKgnAttach2GateTest's VM leg). The VSIX builds with VS 2026 (only step 2's existing VSTHRD/VSSDK
+warnings).
 
 ## How to rerun the gates
 
