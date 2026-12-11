@@ -183,7 +183,7 @@ Green 5 times (1.4 s each: the calculator is quick), including once after the fi
 | gate calculator's own ctest | 4/4 |
 | TargetcoreTools `gradlew test` (with the other session's core/ changes) | 124 tests, 0 failed, 1 skipped (webd VM gate). Run with `--max-workers=1`: in parallel, the legacy gates and the lsp live gate both start AlexTest on 7777/7790 and collide |
 
-**Owed:** `follow`/the hop stack still show only the origin for a graph `send` (A2's "0 hop(s)"; in
+**Owed:** (1 and 3 done after N2/N3, see "Owed items after A3") `follow`/the hop stack still show only the origin for a graph `send` (A2's "0 hop(s)"; in
 core/debug, the other session's files this phase); the other Linux legs and a TSan run of the hold paths;
 the VS Installer repair.
 
@@ -273,6 +273,32 @@ none. `diagnose` on tools/web, Calculator, both, and both plus P2PeerWeb: 0 each
 skipped by design); VM `linux-gcc-debug` 143/143 (`~/claude-matrix/n2-gcc.sh`, log `n2-gcc.log`).
 TargetcoreTools: core 99/99 (`Cpp23DiagnosticsTest` 8 new); lsp, dap, app 40 tests, 0 failed,
 1 skipped (DapKgnAttach2GateTest's VM leg); `gradlew test` BUILD SUCCESSFUL, run serially.
+
+### Owed items after A3 (11 Dec 2026)
+
+**1. Hops of a graph send (A2's "0 hop(s)").** Captured from the A3 calculator (kgn-attach 2, key 7):
+every hub on a route reports `post` and `handle`, and a router's on_message `send`s it on (note =
+next hop): `calc.keyboard post/handle/send→calc`, `calc post/handle/send→calc.alu`,
+`calc.alu post/handle`. The key hub posts straight to its parent, so there is no source `send`.
+`DebugModel.Traffic` now calls a `handle` whose hub is not the frame's dst a pass-through
+(`isPassThrough`), not a delivery, and a `send` by any hub but the source a hop. The hub column is the
+hub's canonical address and a frame's dst is always exact (`is_routable()` refuses patterns), so they
+compare as text. `follow` anchors on the source's own send and walks back past router sends. Results:
+`follow key` = "2 hop(s), handled at calc.alu" (as kgn-attach 1's `forward`s gave in A1); the A3 hop
+stack shows `routed by calc to calc.alu`, `routed by calc.keyboard to calc`, origin; N3's hover counts
+one delivery per key at calc.alu (was 3: every router), and the send hints name the destination
+(`26: → calc.alu`). Record/replay and `inject again` take deliveries only, so they no longer pick a
+router's copy. Tests: KgnAttachTest `aKgnAttach2GraphSendIsFollowedThroughEveryRouter` (the captured
+records); one synthetic record in `msgLinesBecome…` now has hub = dst (its `isDelivery` check was
+incidental); LspLiveCpp23GateTest (the other session's) asserts "Seen 5" at calc.alu and no router.
+
+**3. javac `this-escape` in KgnAttachLink.** Not a real escape: KgnAttach's constructor only stores the
+callbacks, and they run from send()/feed() after the subclass has opened its stream. Suppressed on
+that constructor, with the reason. All modules compile without it; the two `[restricted]` FFM
+warnings left are CalcShell's (test fixture; native access is enabled for tests).
+
+TargetcoreTools `gradlew test --continue --rerun-tasks` (serial): 139 tests, 0 failed, 1 skipped
+(DapKgnAttach2GateTest's VM leg); DapHoldGateTest, DapPipeGateTest, LspLiveCpp23GateTest pass.
 
 ### V2. Visual Studio for C++23 — Not started (needs PLAN.md Phase 6)
 

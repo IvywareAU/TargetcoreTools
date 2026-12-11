@@ -102,9 +102,9 @@ class KgnAttachTest {
                 "DbgTraffic [msg\t9\tcalc.mem\thandle\tcalc.alu\tcalc.mem\tmem\tpayload:text=store:a\\=b\\;c\t]",
                 "DbgTraffic [dropped\t17]"), s.out);
         Traffic t = Traffic.of(Records.parse(Records.format(List.of(KgnAttach.traffic(
-                Records.parse("msg\t9\th\thandle\ts\td\tmem\tstore:a=b;c\t").getFirst())))).getFirst()).orElseThrow();
+                Records.parse("msg\t9\td\thandle\ts\td\tmem\tstore:a=b;c\t").getFirst())))).getFirst()).orElseThrow();
         assertEquals("store:a=b;c", t.fields().getFirst().value(), "the payload survives the field escapes");
-        assertTrue(t.isDelivery());
+        assertTrue(t.isDelivery(), "a handle at its destination");
     }
 
     // ---- version 2 (A2) ---------------------------------------------------------------------
@@ -260,6 +260,63 @@ class KgnAttachTest {
 
         s.detach();
         assertEquals(List.of("tree", "watch\t1", "tree", "watch\t0", "bye"), link.commands, "detach stops the tail, then says bye");
+    }
+
+    /**
+     * Key 7 as the A3 calculator's runtime reports it (kgn-attach 2, captured 11 Dec 2026): every
+     * hub on the route posts, handles and, if it is a router, sends on. The key hub posts straight
+     * to its parent, so there is no source send.
+     */
+    static final List<String> KEY_7_V2 = List.of(
+            "msg\t3\tcalc.keyboard\tpost\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t4\tcalc.keyboard\thandle\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t5\tcalc.keyboard\tsend\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\tcalc",
+            "msg\t6\tcalc\tpost\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t7\tcalc\thandle\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t8\tcalc\tsend\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\tcalc.alu",
+            "msg\t9\tcalc.alu\tpost\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t10\tcalc.alu\thandle\tcalc.keyboard.key_7\tcalc.alu\tkey\ttopic:string=key;payload:string=7\t",
+            "msg\t11\tcalc.alu\tsend\tcalc.alu\tcalc.indicator\tdisplay\ttopic:string=display;payload:string=7\tcalc");
+
+    @Test
+    void aKgnAttach2GraphSendIsFollowedThroughEveryRouter() throws Exception {
+        ScriptedLink link = new ScriptedLink(TREE);
+        DebugSession s = new DebugSession(link, null);
+        s.attach();
+        DebugConsole console = new DebugConsole(s);
+        List<TrafficEvent> seen = new CopyOnWriteArrayList<>();
+        DebugSession.TrafficListener listener = new DebugSession.TrafficListener() {
+            @Override public void onTraffic(TrafficEvent e) { seen.add(e); }
+            @Override public void onDropped(long count) { }
+        };
+        console.evaluate("watch on", listener);
+        KEY_7_V2.forEach(link::push);
+        long deadline = System.currentTimeMillis() + 5000;
+        while (seen.size() < KEY_7_V2.size() && System.currentTimeMillis() < deadline) Thread.sleep(10);
+        assertEquals(KEY_7_V2.size(), seen.size());
+
+        List<Traffic> all = s.recentTraffic();
+        assertEquals(List.of(10L), all.stream().filter(Traffic::isDelivery).map(Traffic::seq).toList(),
+                "only the handle at the destination is a delivery");
+        assertEquals(List.of(4L, 7L), all.stream().filter(Traffic::isPassThrough).map(Traffic::seq).toList());
+        assertEquals(List.of(5L, 8L), all.stream().filter(Traffic::isHop).map(Traffic::seq).toList(),
+                "a router's send is a hop; the alu's own send of display is a new message's start");
+
+        List<Long> chain = s.follow("key").stream().map(Traffic::seq).toList();
+        assertEquals(List.of(3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L), chain);
+        assertEquals(chain, s.follow("5").stream().map(Traffic::seq).toList(), "from a router's send");
+        assertEquals(chain, s.follow("7").stream().map(Traffic::seq).toList(), "from a pass-through");
+        String followed = console.evaluate("follow key", listener);
+        assertTrue(followed.contains(" from calc.keyboard.key_7 to calc.alu, 2 hop(s), handled at calc.alu\n"), followed);
+        assertTrue(followed.contains("#5      calc.keyboard  send     next calc"), followed);
+
+        // The hop stack of a message held at calc.alu: the two routers, newest first.
+        var stop = new DebugModel.Stop(1, 32, "calc.alu", "handle", "break", "calc.keyboard.key_7", "calc.alu", "key",
+                List.of(), "");
+        List<String> frames = HopStack.of(stop, "calc::alu_hub", s.recentRoutes(), null).stream().map(HopStack.Frame::name).toList();
+        assertEquals(List.of("routed by calc to calc.alu", "routed by calc.keyboard to calc"),
+                frames.stream().filter(f -> f.startsWith("routed by")).toList(), frames.toString());
+        s.detach();
     }
     // ---- A3: the control verbs (break, pause, resume, held, edit, inject, watch 2) ----------
 

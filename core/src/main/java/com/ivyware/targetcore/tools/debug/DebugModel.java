@@ -103,18 +103,30 @@ public final class DebugModel {
 
         /**
          * A delivery (one per message), as opposed to a hop: {@code dispatch}/{@code inline} from
-         * the legacy debug hub, {@code handle} from a kgn-attach 1 program.
+         * the legacy debug hub, {@code handle} at the destination on kgn-attach. A kgn-attach 2
+         * runtime also reports {@code handle} at each router a graph send passes through (the
+         * router's on_message runs and sends it on); that one is a {@link #isPassThrough() pass-through}.
+         * The hub column is the hub's canonical address and a frame's destination is always an
+         * exact address (patterns are never routable), so the two are compared as text.
          */
         public boolean isDelivery() {
-            return action.equals("dispatch") || action.equals("inline") || action.equals("handle");
+            return action.equals("dispatch") || action.equals("inline") || (action.equals("handle") && !isPassThrough());
+        }
+
+        /** A kgn-attach 2 {@code handle} at a router on the way: its hub is not the destination. */
+        public boolean isPassThrough() {
+            return action.equals("handle") && !dst.isEmpty() && !hub.equals(dst);
         }
 
         /**
-         * A hop on the way to the receiver: {@code route} from the legacy debug hub,
-         * {@code forward} (down the tree) and {@code up} (to the parent) from a kgn-attach 1 program.
+         * A hop on the way to the receiver: {@code route} from the legacy debug hub, {@code forward}
+         * (down the tree) and {@code up} (to the parent) from a kgn-attach 1 program, and on
+         * kgn-attach 2 a {@code send} by a router (any hub but the message's source; the note
+         * names the next hop). The source's own {@code send} is the message's start, not a hop.
          */
         public boolean isHop() {
-            return action.equals("route") || action.equals("forward") || action.equals("up");
+            return action.equals("route") || action.equals("forward") || action.equals("up")
+                    || (action.equals("send") && !src.isEmpty() && !hub.equals(src));
         }
     }
 

@@ -76,14 +76,18 @@ class LspLiveCpp23GateTest {
                 CalcShell.postChar(hwnd, c);
                 Thread.sleep(150);
             }
-            // Calculator routes a key key_x -> calc.keyboard -> calc -> calc.alu, and each router's
-            // handle() runs: the hover counts deliveries at every hub, KEYS.length() at calc.alu.
-            Pattern atAlu = Pattern.compile("(?s).*- dispatched at `calc\\.alu`(, queue depth \\d+)?, " + KEYS.length() + " times\n.*");
+            // Calculator routes a key key_x -> calc.keyboard -> calc -> calc.alu. Each router's
+            // handle() runs too, but a handle whose hub is not the destination is a pass-through
+            // (DebugModel.Traffic.isPassThrough): one delivery per key, at calc.alu.
+            // One hub, so the hover's line carries no per-hub count (Editing shows it for several).
+            Pattern atAlu = Pattern.compile("(?s).*Seen " + KEYS.length() + ",.*- dispatched at `calc\\.alu`(, queue depth \\d+)?\n.*");
             waitFor(() -> atAlu.matcher(hover(lsp, doc, onKey)).matches(), 15,
                     "the hover to count " + KEYS.length() + " keys at calc.alu");
             String hover = hover(lsp, doc, onKey);
             System.out.println("N3 gate: hover on \"key\", live section:\n" + hover.substring(hover.indexOf("**Live**")));
-            assertTrue(hover.contains("Seen " + 3 * KEYS.length() + ","), "3 deliveries per key: " + hover);
+            assertTrue(hover.contains("Seen " + KEYS.length() + ","), "one delivery per key: " + hover);
+            assertTrue(!hover.contains("dispatched at `calc.keyboard`") && !hover.contains("dispatched at `calc`,"),
+                    "routers are not deliveries: " + hover);
 
             List<String> hints = lsp.proxy.getTextDocumentService().inlayHint(new InlayHintParams(doc,
                     new Range(new Position(0, 0), new Position(cpp.size(), 0)))).get(30, TimeUnit.SECONDS).stream()

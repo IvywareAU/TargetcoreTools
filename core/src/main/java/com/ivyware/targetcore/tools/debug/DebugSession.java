@@ -250,21 +250,22 @@ public final class DebugSession implements AutoCloseable {
         } else {
             for (int i = all.size() - 1; i >= 0 && anchor < 0; i--) {
                 Traffic t = all.get(i);
-                if (t.topic().equals(what) && t.action().equals("send")) anchor = i;
+                if (t.topic().equals(what) && isOrigin(t)) anchor = i;
             }
             for (int i = all.size() - 1; i >= 0 && anchor < 0; i--) if (all.get(i).topic().equals(what)) anchor = i;
         }
         if (anchor < 0) return List.of();
         Traffic a = all.get(anchor);
         int start = anchor;
-        if (!a.action().equals("send")) {
-            // Walk back to the first record of this message (its send, or the earliest hop seen).
+        if (!isOrigin(a)) {
+            // Walk back to the first record of this message (its source's send, or the earliest
+            // record seen: a kgn-attach 2 hub that posts straight to its parent has no send).
             for (int i = anchor - 1; i >= 0; i--) {
                 Traffic t = all.get(i);
                 if (!sameMessage(t, a)) continue;
                 if (t.isDelivery() || t.action().equals("refused")) break; // an earlier message like it
                 start = i;
-                if (t.action().equals("send")) break;
+                if (isOrigin(t)) break;
             }
         }
         List<Traffic> out = new ArrayList<>();
@@ -275,6 +276,11 @@ public final class DebugSession implements AutoCloseable {
             if (t.isDelivery() || t.action().equals("refused")) break;
         }
         return out;
+    }
+
+    /** The source's own send: where a message starts (a router's send is a hop). */
+    private static boolean isOrigin(Traffic t) {
+        return t.action().equals("send") && !t.isHop();
     }
 
     private static boolean sameMessage(Traffic x, Traffic y) {

@@ -19,6 +19,12 @@ public abstract class KgnAttachLink extends AbstractDebugLink {
     protected final Consumer<String> log;
     protected volatile boolean closing;
 
+    /*
+     * javac's this-escape: the two callbacks capture `this` before a subclass is initialized. They
+     * cannot run then: KgnAttach's constructor only stores them, and they are called from
+     * send() and feed(), which need the subclass's stream, opened after this constructor returns.
+     */
+    @SuppressWarnings("this-escape")
     protected KgnAttachLink(Consumer<String> log) {
         this.log = log == null ? s -> { } : log;
         this.protocol = new KgnAttach(this::writeLine, (id, records) -> received(id, Records.formatUtf8(records)), ASK_V2);
