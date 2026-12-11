@@ -45,7 +45,7 @@ talks to the attach agent already in libtargetcore.
 
 | Component | Role | Talks to |
 | --- | --- | --- |
-| Editor (VS Code; Helix, Neovim, Zed; Visual Studio after PLAN.md Phase 6) | Hosts all servers | targetcore-lsp, targetcore-dap, clangd / gdb / lldb |
+| Editor (VS Code; Helix, Neovim, Zed; Visual Studio after PLAN.md Phase 6) | Hosts all servers (Visual Studio: the debug adapter, and a native editor extension in place of the LSP) | targetcore-lsp, targetcore-dap, clangd / gdb / lldb |
 | targetcore-lsp | Legacy and C++23 dialects: navigation, diagnostics | Shared core |
 | targetcore-dap | Speaks kgn-attach; hubs as threads, hop stack | Shared core |
 | Shared core (Java, LSP4J) | One index keyed by wire name (legacy maps and C++23 constants); kgn-attach client | Source and design files (indexes); running program (attaches) |
@@ -122,20 +122,36 @@ after 9, Visual Studio after 12.
 | N1. C++23 dialect and navigation | 2 | msg:: constants, dispatch comparisons and send sites in the shared index; definition, references, hover | tools/web: 24 constants, 29 comparisons; Calculator: 9 literal topics and 1 dynamic comparison reported as dynamic (see CLAUDE.md) | Done (11 Dec 2026) |
 | A1. Pipe carrier | 1 | PipeDebugLink beside TargetcoreDebugLink; kgn-attach 1 against an unmodified agent | Attach to Calculator as built today, see its 145 hubs, follow one key press hop by hop | Done (11 Dec 2026) |
 | A2. kgn-attach 2, observe | 3 | cap, pumps, runtime-published traces, decoded image fields; Unix socket for Linux; v1 clients unchanged | Trace webd on Linux with no change to webd's code; kademlia-cpp-gui still attaches | Done (11 Dec 2026) |
-| A3. Break, step, edit, inject | 3 | Holds by parking a hub in drain(); edit and inject behind a write option | Break on `key` at calc.alu, edit it, step it; hubs sharing that worker keep running | Not started |
+| A3. Break, step, edit, inject | 3 | Holds by parking a hub in drain(); edit and inject behind a write option | Break on `key` at calc.alu, edit it, step it; hubs sharing that worker keep running | Done (11 Dec 2026) |
 | N2/N3. Diagnostics, containers, live hover | 2 | Literal-vs-constant and sent-but-unhandled warnings; container shape checks; live rates | No false warnings on tools/web or Calculator; container errors match `container::validate()` | Not started |
-| V2. Visual Studio for C++23 | 1 | Needs PLAN.md Phase 6 (the VSIX). C++23 dialect in VS for CMake folder projects (Open Folder, CMakePresets.json); the VSIX's debug engine gains the pipe carrier and the C++23 attach list (running processes serving `kgn-attach-<pid>`); runs beside VS's native debugger | In VS 2026 on the Calculator folder (windows-msvc-debug preset): definition, references, hover and diagnostics on topics; attach to a running calculator.exe, break on `key` at calc.alu, inspect, edit, step, with VS's native debugger attached to the same process | Not started |
+| V2. Visual Studio for C++23 | 1 | Needs PLAN.md Phase 6 (the VSIX), in its order: debugger first, then the native editor extension (no LSP in Visual Studio). "Attach to TargetCore Node..." gains the C++23 configurations (`pid`, `pipe`) and the list of processes serving `kgn-attach-<pid>`; the editor extension's hover, Error List and Find Handlers / Find Senders cover `msg::` constants and topic literals, for CMake folder projects (Open Folder, CMakePresets.json) | In VS 2026, on the Calculator folder (windows-msvc-debug preset): attach to a running calculator.exe, break on `key` at calc.alu, inspect, edit and step it, with VS's native debugger attached to the same process; then hover, the Error List and Find Handlers / Find Senders on topics give the same answers as VS Code. Confirmed by hand, as Phase 6's gate is | Not started |
 
 A1 comes before A2 on purpose: it proves the adapter against an unmodified Calculator before any
 library change. A2 and A3 change libtargetcore, so they run in the _NextStep repo on a branch.
 V2 is last because it needs PLAN.md Phase 6; if Phase 6 lands earlier, V2 can follow A1 and grow
 with each later phase.
 
-**Visual Studio specifics (V2).** VS opens Calculator and _NextStep as CMake folders, not .sln
-solutions, so the VSIX must start the LSP for Open Folder workspaces too, with the workspace root
-as the index root. Message debugging and native debugging attach to the same process side by side:
-the message debugger holds a hub by parking it, so a native breakpoint inside a handler still
-works while the message debugger is attached. Linux gates (A2) stay outside VS.
+**Visual Studio specifics (V2).** V2 is PLAN.md Phase 6 applied to the C++23 line, in the same
+two steps and with nothing that exists only for C++23:
+
+1. **Debugger.** Phase 6's engine and its "Attach to TargetCore Node..." command, reading the same
+   `"type": "targetcore"` configurations as VS Code: the C++23 ones attach by `pid` or `pipe`, and
+   the command lists running processes serving `\\.\pipe\kgn-attach-<pid>` as the VS Code picker
+   does. Breakpoints, the held message's fields (Set Value), step and the console commands come
+   through Visual Studio's own debug windows, as for legacy.
+2. **Editor.** No LSP: Phase 6's spike showed an LSP client never starts on C/C++ files in Visual
+   Studio. Phase 6's native extension asks the jar, so the C++23 dialect comes with the index: hover
+   (QuickInfo) on `msg::` constants and topic literals, N2's diagnostics in the Error List, and
+   Find Handlers / Find Senders by wire name. F12 on a `msg::` constant already works through
+   IntelliSense; on a bare topic literal (Calculator) only Find Handlers / Find Senders reach it.
+
+VS opens Calculator and _NextStep as CMake folders, not .sln solutions, so the editor extension
+must also start its private client for Open Folder workspaces, with the folder as the index
+root. Message debugging and native debugging attach to the same process side by side: the
+message debugger holds a hub by parking it, so a native breakpoint inside a handler still works
+while the message debugger is attached. As on the legacy line, the reverse does not hold: when
+the native debugger breaks, every thread stops, the attach agent's too, and the message session
+stalls until it resumes. Linux gates (A2) stay outside VS.
 
 ## Risks and open questions
 

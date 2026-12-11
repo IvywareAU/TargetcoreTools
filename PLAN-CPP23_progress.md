@@ -6,11 +6,13 @@ phase's Status. Newest phase last.
 ## Setup (11 Dec 2026)
 
 - **TargetcoreTools:** branch `cpp23-plan` (from `master` at `2d2dbad`). The plan itself is commit
-  `703cda8`; N1, A1 and A2 are commit `1a7aa79` on that branch (not merged or pushed).
+  `703cda8`; N1, A1 and A2 are commit `1a7aa79`, A3's gate and records the commit after `3a5accb`
+  (not merged or pushed).
 - **libtargetcore (A2, A3):** git worktree `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23-attach`, branch
   `attach-v2`, from `master` at `18457cef`. The main `C++23` tree has another session's
   uncommitted work (`libtargetcore/tests/CMakeLists.txt`, `test_gateway.cpp`), so nothing there is
-  touched. A2's changes are commit `4432deaa` on `attach-v2`; nothing is merged or pushed.
+  touched. A2's changes are commit `4432deaa` on `attach-v2`; A3's are `4b269883` on `attach-hold`
+  (off `attach-v2`). Nothing is merged or pushed.
 - **Linux:** the Ubuntu VirtualBox VM (`alex@192.168.1.50`, user's choice, 11 Dec 2026; settles the
   plan's open question "WSL or the VPS?"). Trees go to `~/claude-matrix/<dir>` only.
 - **Windows C++ toolchain:** VS 2026 only, through `vswhere -version "[18.0,19.0)"`. Since an update at
@@ -133,7 +135,56 @@ stream base), `PipeDebugLink` on it, `SocketDebugLink` (Unix socket and TCP), at
 "a Linux preset" allows); `follow` reports "0 hop(s)" for a graph `send` (send is not counted as a
 hop so Calculator's count stays right — cosmetic); a `this-escape` javac warning in `KgnAttachLink`.
 
-### A3. Break, step, edit, inject — Not started
+### A3. Break, step, edit, inject — Done (11 Dec 2026)
+
+**Split:** libtargetcore and the gate in this session; the adapter's `core/` side (KgnAttach's control
+verbs, C++23 breakpoint names, wire values, `inject again`, watch level 2) in a second session
+(`targetcoretools-92`), agreed by message. Both are uncommitted in this repo.
+
+**Built, libtargetcore (`attach-hold`, off `attach-v2`):** `runtime::set_holder`/`resume`/`replace_held`/
+`parked`/`holds_compiled`, a hold point in `hub::drain()` that parks the hub (it keeps its strand, its worker
+goes on, the message stays first); the agent's `break`, `pause`, `resume`, `held`, `edit`, `inject image`,
+`watch 2` and pushed `stop`; CMake `MSCS_ATTACH_HOLD`/`MSCS_ATTACH_WRITE` (off by default); control only for a
+program started with `KGN_ATTACH` (+ `KGN_ATTACH_WRITE=1`). `targetcore.attach` 12 cases (+4). The _NextStep
+records are written: PROGRESS.md "TA2–TA3", decisions A151 (A2) and A152 (A3).
+
+**Decisions (continuing the table above):**
+
+| # | Question | Settled |
+|---|---|---|
+| 12 | How a hold stops one hub on a shared worker | Parks it in `drain()`: the hub keeps its strand (so no push reschedules it), `resume()` puts it on its worker's ready queue again. Marked parked before the holder returns, so a concurrent resume always finds it |
+| 13 | The topic a breakpoint matches | The image root's `topic` string when it has one (Calculator), else the root name (tools/web). The same rule now names the type in `msg` records |
+| 14 | Who may control | Compiled in by build option, and then only for a program started with `KGN_ATTACH` set (edit/inject: also `KGN_ATTACH_WRITE=1`). A program's own `serve()` without the variable stays observe-only |
+| 15 | Inject kinds | `image` only (a frame, as `watch 2` records it); legacy's `text`/`hex` are refused `badvalue` |
+| 16 | Gate's Calculator | Calculator's committed source (c3e3fa4), `git archive`d into `build/a3-calculator/src` and built there against `attach-hold` with hold and write on. Its CMakeLists gains `src/attach.cpp` (A2's graph links the agent; the committed list predates that). Nothing written in Calculator's folder |
+
+**Gate (`DapHoldGateTest`, real DAP server, the gate calculator with `KGN_ATTACH=1 KGN_ATTACH_WRITE=1`):**
+attached at kgn-attach 2 with `tree pumps watch decode image break step edit inject`, 145 hubs as threads;
+calc.alu on worker 1 with 71 other hubs.
+
+```
+breakpoint key@calc.alu -> stopped: key at calc.alu (breakpoint key@calc.alu), fields {payload=7, topic=key}
+key 8 pressed while held: calc.keyboard (worker 1) ran; calc.alu pending 2; calc.alu ran nothing
+setVariable payload = 9 -> 9
+next -> stopped: key at calc.alu (step), payload=8; calc.alu handled key payload=9
+continue -> → calc handle display {topic=display, payload=98}
+```
+
+Green 5 times (1.4 s each: the calculator is quick), including once after the final rebuild.
+
+**Suites:**
+
+| Suite | Result |
+|---|---|
+| libtargetcore `windows-msvc-debug`, hold+write on / options off | 117/117 / 117/117 |
+| libtargetcore `linux-gcc-debug` on the VM (`~/claude-matrix/a3`), on / off | 142/142 / 141/142: `tools.hostd_push_smoke`, the known flake (_NextStep PROGRESS.md, H5), then 5/5 alone |
+| `targetcore.attach` | 12 cases; 10x MSVC, 5x gcc |
+| gate calculator's own ctest | 4/4 |
+| TargetcoreTools `gradlew test` (with the other session's core/ changes) | 124 tests, 0 failed, 1 skipped (webd VM gate). Run with `--max-workers=1`: in parallel, the legacy gates and the lsp live gate both start AlexTest on 7777/7790 and collide |
+
+**Owed:** `follow`/the hop stack still show only the origin for a graph `send` (A2's "0 hop(s)"; in
+core/debug, the other session's files this phase); the other Linux legs and a TSan run of the hold paths;
+the VS Installer repair.
 
 ### N2/N3. Diagnostics, containers, live hover — Not started
 
@@ -148,5 +199,8 @@ hop so Calculator's count stays right — cosmetic); a `this-escape` javac warni
   `.\gradlew.bat :dap:test --tests "*DapKgnAttach2GateTest"`.
 - A2, Linux: the VM must hold the branch's linux-gcc-debug build in `~/claude-matrix/a2` and
   `~/claude-matrix/a2-webd.sh`; then `TARGETCORE_A2_VM=alex@192.168.1.50` with the same Gradle command.
+- A3: build the gate calculator (Decision 16; `build/a3-calculator/src`, windows-msvc-debug with
+  `-DMSCS_CPP23_DIR=<worktree>` and `CMAKE_CXX_FLAGS` adding `/DTARGETCORE_ATTACH_HOLD=1
+  /DTARGETCORE_ATTACH_WRITE=1`), then `.\gradlew.bat :dap:test --tests "*DapHoldGateTest"`.
 - libtargetcore suites: `ctest --preset windows-msvc-debug` in the worktree (VS 2026 environment);
   on the VM `~/claude-matrix/a2-gcc.sh` (log `~/claude-matrix/a2-gcc-debug.log`).
