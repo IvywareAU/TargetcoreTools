@@ -7,12 +7,13 @@ phase's Status. Newest phase last.
 
 - **TargetcoreTools:** branch `cpp23-plan` (from `master` at `2d2dbad`). The plan itself is commit
   `703cda8`; N1, A1 and A2 are commit `1a7aa79`, A3's gate and records the commit after `3a5accb`
-  (not merged or pushed).
-- **libtargetcore (A2, A3):** git worktree `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23-attach`, branch
-  `attach-v2`, from `master` at `18457cef`. The main `C++23` tree has another session's
-  uncommitted work (`libtargetcore/tests/CMakeLists.txt`, `test_gateway.cpp`), so nothing there is
-  touched. A2's changes are commit `4432deaa` on `attach-v2`; A3's are `4b269883` on `attach-hold`
-  (off `attach-v2`). Nothing is merged or pushed.
+  (pushed to `origin/cpp23-plan`; not merged into `master`).
+- **libtargetcore (A2, A3, N2's container_check):** on _NextStep `master` since 20 Dec 2026
+  (`60e42ad4`), in `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23`; not pushed. It was built in the git
+  worktree `C++23-attach`, on branches from `master` at `18457cef`: A2 is commit `4432deaa`
+  (`attach-v2`), A3 `4b269883` (`attach-hold`), container_check `406588ad` (`container-check`). The
+  worktree and the three branches are deleted; below, their names say where the work was done.
+  See "Merged into _NextStep master".
 - **Linux:** the Ubuntu VirtualBox VM (`alex@192.168.1.50`, user's choice, 11 Dec 2026; settles the
   plan's open question "WSL or the VPS?"). Trees go to `~/claude-matrix/<dir>` only.
 - **Windows C++ toolchain:** VS 2026 only, through `vswhere -version "[18.0,19.0)"`. Since an update at
@@ -231,7 +232,7 @@ the corpus. Legacy `unhandled` now also counts a C++23 comparison of the same wi
 Corpus counts are unchanged (Cpp23CorpusGateTest; `index` prints the same figures).
 
 **N2, containers** (decision 17 below): _NextStep worktree `C++23-attach`, branch **`container-check`**
-off attach-hold, commit `406588ad` (not merged or pushed): `tools/container_check/` (check.hpp/.cpp,
+off attach-hold, commit `406588ad` (on _NextStep master since 20 Dec 2026): `tools/container_check/` (check.hpp/.cpp,
 container_check.cpp, test_container_check.cpp) and 13 lines in tools/CMakeLists.txt. `container_check
 <file.mki>...` prints `<file>\t<verdict>` per file: `ok <hubs> <links> <shape>`, `error <code> <detail>
 <subject> <text>`, `notcontainer <why>` or `unreadable <why>`. Calculator's committed container reads
@@ -316,7 +317,7 @@ warnings left are CalcShell's (test fixture; native access is enabled for tests)
   `agent::impl::reap()` (attach.cpp:1532, `gone.assign(it, clients.end())` of
   `shared_ptr<client>`), a false positive inside shared_ptr's operator=. It fails with the flags
   OFF too; master 18457cef compiles the same file clean, so A2 (4432deaa) brought it in and no
-  release leg had run since. Fix (in the `C++23-attach` worktree, **not committed**): move the
+  release leg had run since. Fix (commit `0a3171ce`): move the
   finished clients out one by one (`push_back(std::move(*it)); it = clients.erase(it)`).
   With it: attach.cpp.o builds ON and OFF; the release leg (ON) 143/143 (`owed2-rel2.log`);
   Windows `windows-msvc-debug` and `windows-msvc-debug-hold` 118/118 each.
@@ -441,22 +442,43 @@ Full suite (`gradlew test --continue --rerun-tasks`, serial): 149 tests, 0 faile
 (DapKgnAttach2GateTest's VM leg). The VSIX builds with VS 2026 (only step 2's existing VSTHRD/VSSDK
 warnings).
 
+### Merged into _NextStep master (20 Dec 2026)
+
+`container-check`, which held `attach-v2` and `attach-hold` too, was merged with master (one conflict,
+in `hub::drain()`, with the new per-hub metrics) and master fast-forwarded to `60e42ad4`. Two changes
+from `docs/attach-security.md` went in with it (_NextStep decision A153): the Windows pipe admits only
+the user the program runs as, and `KGN_ATTACH`/`KGN_ATTACH_WRITE` are removed from the environment once
+read, so programs started later do not inherit them.
+
+| Suite | Result |
+|---|---|
+| libtargetcore, MSVC: debug with hold+write on and off, ASan with them on | 179 each, 0 failed, 4 skipped |
+| libtargetcore, the VM: gcc-debug, gcc-release, clang-debug, gcc-asan, gcc-tsan, each with hold+write off and on | 212 each; two of the ten rounds had one failure, neither from this work (_NextStep PROGRESS.md "TA2-TA3") |
+| `DapKgnAttach2GateTest`, Windows half, against master | passed; its worktree path is now `C++23` |
+
+**Not run against the merged tree:** DapHoldGateTest; the A2 gate's webd leg; the v1 client (`kgn_gen`
+was not built). **Owed:** Calculator's committed CMakeLists.txt does not list `src/attach.cpp`, so a
+clean checkout does not link against _NextStep master; its uncommitted working copy has the line.
+
 ## How to rerun the gates
+
+libtargetcore is `C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23`, on `master`. The A2 gate looks for `attach_serve` in
+`build\windows-msvc-debug` there: build with that preset.
 
 - N1: `.\gradlew.bat :core:test --tests "*Cpp23*"` and `:lsp:test --tests "*LspCpp23*"`;
   `java -jar app\build\libs\targetcore-tools.jar index C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23\tools\web`.
 - A1: `.\gradlew.bat :dap:test --tests "*DapPipeGateTest"` (opens a calculator window for a few seconds).
-- A2, Windows: build `attach_serve` in the worktree (`build\windows-msvc-debug`), then
+- A2, Windows: build `attach_serve` in _NextStep (`build\windows-msvc-debug`), then
   `.\gradlew.bat :dap:test --tests "*DapKgnAttach2GateTest"`.
-- A2, Linux: the VM must hold the branch's linux-gcc-debug build in `~/claude-matrix/a2` and
-  `~/claude-matrix/a2-webd.sh`; then `TARGETCORE_A2_VM=alex@192.168.1.50` with the same Gradle command.
+- A2, Linux: the VM must hold a linux-gcc-debug build in `~/claude-matrix/a2` and
+  `~/claude-matrix/a2-webd.sh` (neither is on the VM that replaced the first one on 16 Dec 2026); then `TARGETCORE_A2_VM=alex@192.168.1.50` with the same Gradle command.
 - A3: build the gate calculator (Decision 16; `build/a3-calculator/src`, windows-msvc-debug with
-  `-DMSCS_CPP23_DIR=<worktree>` and `CMAKE_CXX_FLAGS` adding `/DTARGETCORE_ATTACH_HOLD=1
+  `-DMSCS_CPP23_DIR=<_NextStep C++23>` and `CMAKE_CXX_FLAGS` adding `/DTARGETCORE_ATTACH_HOLD=1
   /DTARGETCORE_ATTACH_WRITE=1`), then `.\gradlew.bat :dap:test --tests "*DapHoldGateTest"`.
 - N2: `.\gradlew.bat :core:test --tests com.ivyware.targetcore.tools.query.Cpp23DiagnosticsTest`; for the
-  gate, build `container_check` and `test_container_check` on branch container-check
+  gate, build `container_check` and `test_container_check` in _NextStep
   (`build\windows-msvc-debug`), run `ctest -R tools.container_check`, copy `tools\container_check.exe`
   to `build\n2-container-check\` and `tools\container-check\*` to `build\n2-container-check\vectors\`,
   then `.\gradlew.bat :lsp:test --tests com.ivyware.targetcore.tools.lsp.LspCpp23DiagnosticsGateTest`.
-- libtargetcore suites: `ctest --preset windows-msvc-debug` in the worktree (VS 2026 environment);
-  on the VM `~/claude-matrix/a2-gcc.sh` (log `~/claude-matrix/a2-gcc-debug.log`).
+- libtargetcore suites: `ctest --preset windows-msvc-debug` in _NextStep (VS 2026 environment);
+  on the VM `~/claude-matrix/gate-att.sh` (the tree in `att-stage`, results in `logs-att/summary.txt`).
