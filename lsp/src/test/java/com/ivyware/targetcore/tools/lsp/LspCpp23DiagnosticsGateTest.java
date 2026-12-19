@@ -81,8 +81,9 @@ class LspCpp23DiagnosticsGateTest {
             System.clearProperty(ContainerCheck.PROPERTY);
         }
 
-        // No diagnostic anywhere but the vectors folder: tools/web, Calculator (its sources and its
-        // container) and P2PeerWeb are clean.
+        // Outside the vectors folder: no warning or error on tools/web, Calculator (its sources and
+        // its container) or P2PeerWeb. .Status answers programs outside tools/web, so its query has
+        // no sender there and its page no reader: one Information each, and nothing else.
         List<String> outside = new ArrayList<>();
         got.forEach((f, ds) -> {
             for (Diagnostic d : ds) {
@@ -92,7 +93,13 @@ class LspCpp23DiagnosticsGateTest {
                 if (!f.startsWith(VECTORS)) outside.add(text);
             }
         });
-        assertEquals(List.of(), outside, "diagnostics on the corpus");
+        Path webHpp = WEB.resolve("web.hpp");
+        assertEquals(List.of(
+                webHpp + ":130: Information [unsent] msg::status_query is compared against (1 site) but nothing in the"
+                        + " indexed sources sends it; a peer outside them may",
+                webHpp + ":131: Information [uncompared] msg::status_page is sent (1 site) but no hub in the indexed"
+                        + " sources compares against it; a peer outside them may"),
+                outside.stream().sorted().toList(), "diagnostics on the corpus");
 
         // Each vector: validate()'s code and detail, or nothing.
         for (String[] e : expected.values()) {
@@ -121,8 +128,8 @@ class LspCpp23DiagnosticsGateTest {
         System.out.println("gate: C++23 type sites: " + sends + " sends, " + compares + " comparisons, "
                 + literalArgs + " literal call arguments spelling a known type; "
                 + Diagnostics.compute(index).size() + " diagnostics over " + index.files().size() + " files");
-        assertEquals(52, sends);       // 36 constant + 14 literal send() + 2 make_frame() in calc_tree.cpp
-        assertEquals(40, compares);    // 29 against msg:: constants + 10 literal + 1 dynamic
+        assertEquals(53, sends);       // 37 constant + 14 literal send() + 2 make_frame() in calc_tree.cpp
+        assertEquals(41, compares);    // 30 against msg:: constants + 10 literal + 1 dynamic
         assertTrue(literalArgs > 0, "no literal call arguments kept: make_frame(\"press\") should be one");
     }
 

@@ -65,17 +65,18 @@ class Cpp23CorpusGateTest {
         System.out.printf("tools/web: .cpp=%d constants=%d comparisons=%d (%d ==, %d !=) %s distinct=%d never=%s%n",
                 cpp, consts.size(), cmp.size(), eq, cmp.size() - eq, perFile(cmp, WEB23), distinct.size(), neverCompared);
         assertAll("tools/web",
-                () -> assertEquals(34, cpp, ".cpp files"),
-                () -> assertEquals(24, consts.size(), "msg:: constants"),
+                () -> assertEquals(35, cpp, ".cpp files"),
+                () -> assertEquals(26, consts.size(), "msg:: constants"),
                 () -> assertTrue(consts.stream().allMatch(c -> c.loc().file().getFileName().toString().equals("web.hpp")
                         && c.namespacePath().equals("web::msg")), "all constants are web::msg in web.hpp"),
-                () -> assertEquals(29, cmp.size(), "comparisons against msg:: constants"),
+                () -> assertEquals(30, cmp.size(), "comparisons against msg:: constants"),
                 () -> assertEquals(22, eq, "== comparisons"),
-                () -> assertEquals(7, cmp.size() - eq, "!= comparisons"),
+                () -> assertEquals(8, cmp.size() - eq, "!= comparisons"),
                 () -> assertEquals(Map.of("web_hubs.cpp", 11, "web_view.cpp", 6, "web_gate.cpp", 5, "web_sess.cpp", 5,
-                        "web_acme_hub.cpp", 1, "web_cert.cpp", 1), perFile(cmp, WEB23), "comparisons per file"),
-                () -> assertEquals(23, distinct.size(), "distinct types compared"),
-                () -> assertEquals(Set.of("msg::wt_datagram"), neverCompared, "only wt_datagram is never compared"),
+                        "web_acme_hub.cpp", 1, "web_cert.cpp", 1, "web_status_hub.cpp", 1), perFile(cmp, WEB23), "comparisons per file"),
+                () -> assertEquals(24, distinct.size(), "distinct types compared"),
+                () -> assertEquals(Set.of("msg::status_page", "msg::wt_datagram"), neverCompared,
+                        "never compared: status_page (its reader is outside tools/web) and wt_datagram"),
                 () -> assertEquals(List.of(), idx.unresolvedTypeRefs().stream().map(x -> x.use().text() + " at " + x.use().loc()).toList(),
                         "every msg:: reference resolves"),
                 () -> assertEquals(List.of(), idx.dynamicComparisons().stream().map(x -> x.use().text() + " at " + x.use().loc()).toList(),
@@ -118,14 +119,15 @@ class Cpp23CorpusGateTest {
     static final List<String> SHARED = List.of("access", "credit", "data", "dispatch", "frame_in", "frame_out", "open",
             "peer_ctl", "peer_data", "render", "request", "response", "session_data", "session_down", "session_up",
             "status", "status_reply", "view_down", "view_up");
-    static final List<String> NOT_SHARED = List.of("acme_challenge", "acme_tick", "cert_check", "site_closing", "wt_datagram");
+    static final List<String> NOT_SHARED = List.of("acme_challenge", "acme_tick", "cert_check", "site_closing",
+            "status_page", "status_query", "wt_datagram");
 
     @Test
     void the19SharedWebNamesLinkToTheirP2PeerWebDefinitions() {
         Index idx = indexOf(WEB23, LEGACY_WEB);
         MessageInfo info = new MessageInfo(idx);
         assertEquals(19, SHARED.size());
-        assertEquals(24, SHARED.size() + NOT_SHARED.size());
+        assertEquals(26, SHARED.size() + NOT_SHARED.size());
         int linked = 0;
         for (String n : SHARED) {
             String key = "msg::" + n;

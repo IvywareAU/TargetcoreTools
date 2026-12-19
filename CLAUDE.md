@@ -102,7 +102,7 @@ How the C++23 line writes messages (checked 11 Dec 2026):
   `handle(const message&)` compares `m.topic` against bare string literals and sends with
   `send(dst, "topic", payload)`. One comparison, `m.topic != topic_` in leaf_hub::handle
   (src/hub/hubs.cpp), is against a member set at construction: index it as DYNAMIC, never guess.
-- The wire identity is the string. 19 of tools/web's 24 names also exist in legacy P2PeerWeb's
+- The wire identity is the string. 19 of tools/web's 26 names also exist in legacy P2PeerWeb's
   WebMsg.h (e.g. `msg::dispatch` = "WebDispatch" = `P2Pmsg_WebDispatch`): one index entry each.
 
 C++23 corpus (read-only, like the legacy one). A corpus test asserts every number here; if one
@@ -110,7 +110,7 @@ disagrees, stop and report which file differs:
 
 | Corpus | Path | Facts |
 | --- | --- | --- |
-| tools/web | C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23\tools\web | 34 .cpp files; 24 `msg::` constants in web.hpp; 29 comparisons against `msg::` constants (22 `==`, 7 `!=`) in 6 files (web_hubs.cpp 11, web_view.cpp 6, web_gate.cpp 5, web_sess.cpp 5, web_acme_hub.cpp 1, web_cert.cpp 1), covering 23 distinct types; `msg::wt_datagram` is never compared (declared for future use: N2 must not warn about it as an error) |
+| tools/web | C:\_Dev\_ClaudeCode\MSCS\_NextStep\C++23\tools\web | 35 .cpp files; 26 `msg::` constants in web.hpp; 30 comparisons against `msg::` constants (22 `==`, 8 `!=`) in 7 files (web_hubs.cpp 11, web_view.cpp 6, web_gate.cpp 5, web_sess.cpp 5, web_acme_hub.cpp 1, web_cert.cpp 1, web_status_hub.cpp 1), covering 24 distinct types; `msg::wt_datagram` is never compared (declared for future use: N2 must not warn about it as an error), nor is `msg::status_page` (`.Status` sends it to programs outside tools/web, which also send `msg::status_query`: one Information each). Recounted 20 Dec 2026, after the `.Status` hub |
 | Calculator | C:\_Dev\_ClaudeCode\_MSCS_UseCases\Calculator | src/hub/hubs.cpp: 10 literal topic comparisons covering 9 topics (ann, boot, display, error, glyph, key, mem, memval, press) and 1 dynamic comparison (`topic_`); 145 hubs at run time (README) |
 
 The attach agent (kgn-attach v1): libtargetcore/include/targetcore/attach.hpp and src/attach.cpp,

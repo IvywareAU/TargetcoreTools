@@ -200,7 +200,7 @@ class LspCorpusGateTest {
         Path f = WEB.resolve("WebSessionHub.cpp");
         int line = lineOf(f, "P2Pmsg_BCast");
         var defs = definition(f, at(f, line, "P2Pmsg_BCast"));
-        assertEquals(List.of("P2PeerMsg.h:649"), defs.stream().map(LspCorpusGateTest::where).toList());
+        assertEquals(List.of("P2PeerMsg.h:726"), defs.stream().map(LspCorpusGateTest::where).toList());
         assertTrue(Positions.path(defs.getFirst().getUri()).startsWith(TARGETCORE));
     }
 

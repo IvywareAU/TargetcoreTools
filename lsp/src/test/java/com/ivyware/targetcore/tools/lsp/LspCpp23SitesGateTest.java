@@ -234,7 +234,7 @@ class LspCpp23SitesGateTest {
     static final Pattern CONSTANT = Pattern.compile("inline constexpr std::string_view (\\w+) = \"");
 
     @Test
-    void everyWebConstantIsAskedAndTheirHandlersAreThe29Comparisons() throws Exception {
+    void everyWebConstantIsAskedAndTheirHandlersAreThe30Comparisons() throws Exception {
         List<String> lines = LspCpp23GateTest.lines(WEB_HPP);
         int open = -1, close = -1;
         for (int i = 0; i < lines.size(); i++) {
@@ -247,7 +247,7 @@ class LspCpp23SitesGateTest {
             Matcher m = CONSTANT.matcher(lines.get(i));
             if (m.find()) constants.put(m.group(1), new Position(i, m.start(1) + 1));
         }
-        assertEquals(24, constants.size(), "msg:: constants in web.hpp: " + constants.keySet());
+        assertEquals(26, constants.size(), "msg:: constants in web.hpp: " + constants.keySet());
 
         Set<String> compares = new TreeSet<>();
         Map<String, Integer> perFile = new TreeMap<>();
@@ -273,10 +273,11 @@ class LspCpp23SitesGateTest {
             }
         }
         System.out.println("V2 editor gate: tools/web comparisons by file " + perFile + ", " + covered.size() + " constants compared");
-        assertEquals(29, compares.size(), "Find Handlers over the 24 constants: the 29 comparisons");
+        assertEquals(30, compares.size(), "Find Handlers over the 26 constants: the 30 comparisons");
         assertEquals(Map.of("web_hubs.cpp", 11, "web_view.cpp", 6, "web_gate.cpp", 5, "web_sess.cpp", 5,
-                "web_acme_hub.cpp", 1, "web_cert.cpp", 1), perFile);
-        assertEquals(23, covered.size(), "distinct types compared");
+                "web_acme_hub.cpp", 1, "web_cert.cpp", 1, "web_status_hub.cpp", 1), perFile);
+        assertEquals(24, covered.size(), "distinct types compared");
+        assertFalse(covered.contains("status_page"), "msg::status_page is read outside tools/web");
         assertFalse(covered.contains("wt_datagram"), "msg::wt_datagram is never compared");
     }
 
