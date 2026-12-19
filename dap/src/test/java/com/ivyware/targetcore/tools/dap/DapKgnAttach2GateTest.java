@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
  * </ul>
  */
 class DapKgnAttach2GateTest {
-    static final Path WORKTREE = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\_NextStep\\C++23-attach");
+    static final Path WORKTREE = Path.of("C:\\_Dev\\_ClaudeCode\\MSCS\\_NextStep\\C++23");
     static final Path ATTACH_SERVE = WORKTREE.resolve("build\\windows-msvc-debug\\libtargetcore\\tests\\attach_serve.exe");
     static final Path KGN_GEN = Path.of("C:\\_Dev\\_ClaudeCode\\kademlia-cpp-gui\\native\\out\\x64\\Debug\\kgn_gen.exe");
 
