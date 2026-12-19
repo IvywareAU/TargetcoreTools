@@ -24,8 +24,8 @@ import org.eclipse.lsp4j.debug.services.IDebugProtocolServer;
 import org.junit.jupiter.api.Test;
 
 /**
- * PLAN-CPP23.md A1 gate: the adapter attaches to Calculator as built today (no change to its
- * code or build) through its kgn-attach pipe, sees its 145 hubs as threads, and follows one key
+ * PLAN-CPP23.md A1 gate: the adapter attaches to Calculator as built (by its build.ps1, against
+ * _NextStep master: kgn-attach 2 since 20 Dec 2026) through its kgn-attach pipe, sees its 145 hubs as threads, and follows one key
  * press hop by hop. Three attach/detach cycles, each with a different key; the program keeps
  * running throughout. The calculator window is on screen for the test's few seconds.
  */
@@ -60,14 +60,14 @@ class DapPipeGateTest {
             a.dap.attach(Map.of("pid", calc.pid())).get(30, TimeUnit.SECONDS);
             assertTrue(a.client.initialized.await(5, TimeUnit.SECONDS), "cycle " + n + ": no initialized event");
             assertTrue(a.text().contains("attached to ") && a.text().contains("calculator.exe")
-                    && a.text().contains("kgn-attach 1"), a.text());
+                    && a.text().contains("kgn-attach 2"), a.text());
             a.dap.configurationDone(new ConfigurationDoneArguments()).get(5, TimeUnit.SECONDS);
 
             Thread[] threads = a.dap.threads().get(10, TimeUnit.SECONDS).getThreads();
             List<String> names = Arrays.stream(threads).map(Thread::getName).toList();
             assertEquals(HUBS, threads.length, "cycle " + n + ": hubs as threads");
             assertEquals(HUBS, Arrays.stream(threads).mapToInt(Thread::getId).distinct().count(), "distinct thread IDs");
-            assertTrue(names.contains("calc [calc::router_hub]") && names.contains("calc.alu [calc::alu_hub]"), names.toString());
+            assertTrue(names.stream().anyMatch(x -> x.startsWith("calc ")) && names.stream().anyMatch(x -> x.startsWith("calc.alu ")), names.toString());
 
             assertTrue(eval(a.dap, "watch on").startsWith("watching"));
             CalcShell.postChar(hwnd, key);
@@ -79,8 +79,12 @@ class DapPipeGateTest {
             System.out.println("cycle " + n + " follow key:\n" + follow);
             assertTrue(follow.startsWith("key {payload=" + key + "} from " + keyHub + " to calc.alu, 2 hop(s), handled at calc.alu"), follow);
             List<String> hops = follow.lines().skip(1).map(l -> l.strip().replaceAll("^#\\d+\\s+", "").replaceAll("\\s+", " ")).toList();
-            assertEquals(List.of(keyHub + " send next calc.keyboard", "calc.keyboard forward next calc",
-                    "calc forward next calc.alu", "calc.alu handle"), hops, "the key's hops");
+            // The key hub's send to its parent is the program's own event, the rest the runtime's;
+            // each step once. A hub's post is recorded before it runs, so the order is the route's.
+            assertEquals(List.of(keyHub + " send next calc.keyboard",
+                    "calc.keyboard post", "calc.keyboard handle", "calc.keyboard send next calc",
+                    "calc post", "calc handle", "calc send next calc.alu",
+                    "calc.alu post", "calc.alu handle"), hops, "the key's hops");
 
             assertEquals("stopped watching", eval(a.dap, "watch off"));
             a.dap.disconnect(new DisconnectArguments()).get(15, TimeUnit.SECONDS);

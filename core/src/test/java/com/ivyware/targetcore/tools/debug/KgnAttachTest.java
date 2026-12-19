@@ -165,12 +165,18 @@ class KgnAttachTest {
 
     /** An agent that answers v1 commands from a script; its pushes go through the same translator. */
     static final class ScriptedLink extends AbstractDebugLink {
-        final KgnAttach v1 = new KgnAttach(this::agent, (id, recs) -> received(id, Records.formatUtf8(recs)), false);
+        final KgnAttach v1;
         final List<String> tree;
         final List<String> commands = new CopyOnWriteArrayList<>();
 
         ScriptedLink(List<String> tree) {
+            this(tree, false);
+        }
+
+        /** {@code v2}: the agent grants {@code hello 2}, so its {@code msg} fields arrive as sent. */
+        ScriptedLink(List<String> tree, boolean v2) {
             this.tree = tree;
+            v1 = new KgnAttach(this::agent, (id, recs) -> received(id, Records.formatUtf8(recs)), v2);
             v1.onLine(HELLO);
         }
 
@@ -179,6 +185,11 @@ class KgnAttachTest {
             switch (line) {
                 case "tree" -> {
                     tree.forEach(v1::onLine);
+                    v1.onLine("end");
+                }
+                case "hello\t2" -> {
+                    v1.onLine("hello\tkgn-attach\t2\t19284\tC:\\\\calc\\\\calculator.exe\tcalc");
+                    v1.onLine("cap\ttree\twatch\tdecode");
                     v1.onLine("end");
                 }
                 case "watch\t1" -> v1.onLine("watching\t1");
@@ -323,6 +334,56 @@ class KgnAttachTest {
                 frames.stream().filter(f -> f.startsWith("routed by")).toList(), frames.toString());
         s.detach();
     }
+
+    /**
+     * Calculator served by its own agent (its commit 3c53711), key 7, at kgn-attach 2: the key
+     * hub's send and the root's refusal are the program's own events, the rest the runtime's.
+     */
+    @Test
+    void aProgramsOwnEventsAndTheRuntimesAreOneMessage() throws Exception {
+        ScriptedLink link = new ScriptedLink(TREE, true);
+        DebugSession s = new DebugSession(link, null);
+        s.attach();
+        DebugConsole console = new DebugConsole(s);
+        List<TrafficEvent> seen = new CopyOnWriteArrayList<>();
+        DebugSession.TrafficListener listener = new DebugSession.TrafficListener() {
+            @Override public void onTraffic(TrafficEvent e) { seen.add(e); }
+            @Override public void onDropped(long count) { }
+        };
+        console.evaluate("watch on", listener);
+        String key = "\tcalc.keyboard.key_7\tcalc.alu\tkey\t";
+        String image = "topic:string=key;payload:string=";
+        List<String> records = List.of(
+                "msg\t1\tcalc.keyboard.key_7\tsend" + key + "payload:text=7\tcalc.keyboard",
+                "msg\t2\tcalc.keyboard\tpost" + key + image + "7\t",
+                "msg\t3\tcalc.keyboard\thandle" + key + image + "7\t",
+                "msg\t4\tcalc.keyboard\tsend" + key + image + "7\tcalc",
+                // Another key's message in between, told apart by its payload.
+                "msg\t5\tcalc.keyboard\tpost" + key + image + "8\t",
+                "msg\t6\tcalc\tpost" + key + image + "7\t",
+                "msg\t7\tcalc\thandle" + key + image + "7\t",
+                "msg\t8\tcalc\tsend" + key + image + "7\tcalc.alu",
+                "msg\t9\tcalc.alu\tpost" + key + image + "7\t",
+                "msg\t10\tcalc.alu\thandle" + key + image + "7\t",
+                // An empty payload is published as no field at all; the refusal is the program's.
+                "msg\t11\tcalc.keyboard.key_7\tsend\tcalc.keyboard.key_7\tcalc.nowhere\tlost\t\tcalc.keyboard",
+                "msg\t12\tcalc.keyboard\tpost\tcalc.keyboard.key_7\tcalc.nowhere\tlost\ttopic:string=lost;payload:string=\t",
+                "msg\t13\tcalc\trefused\tcalc.keyboard.key_7\tcalc.nowhere\tlost\t\tno_route");
+        records.forEach(link::push);
+        long deadline = System.currentTimeMillis() + 5000;
+        while (seen.size() < records.size() && System.currentTimeMillis() < deadline) Thread.sleep(10);
+        assertEquals(records.size(), seen.size());
+
+        List<Long> chain = List.of(1L, 2L, 3L, 4L, 6L, 7L, 8L, 9L, 10L);
+        assertEquals(chain, s.follow("key").stream().map(Traffic::seq).toList());
+        assertEquals(chain, s.follow("9").stream().map(Traffic::seq).toList(), "from a runtime record");
+        String followed = console.evaluate("follow key", listener);
+        assertTrue(followed.contains(", 2 hop(s), handled at calc.alu\n"), followed);
+        assertEquals(List.of(11L, 12L, 13L), s.follow("lost").stream().map(Traffic::seq).toList());
+        assertTrue(console.evaluate("follow lost", listener).contains("refused at calc: no_route"));
+        s.detach();
+    }
+
     // ---- A3: the control verbs (break, pause, resume, held, edit, inject, watch 2) ----------
 
     static final String STOP = "stop\t1\t1000000032\tcalc.alu\thandle\tbreak\tcalc.keyboard.key_7\tcalc.alu\tkey"

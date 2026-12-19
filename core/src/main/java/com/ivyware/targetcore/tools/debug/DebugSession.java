@@ -288,7 +288,26 @@ public final class DebugSession implements AutoCloseable {
 
     private static boolean sameMessage(Traffic x, Traffic y) {
         return x.topic().equals(y.topic()) && x.src().equals(y.src()) && x.dst().equals(y.dst())
-                && x.rawFields().equals(y.rawFields());
+                && (x.rawFields().equals(y.rawFields()) || isPayloadOf(x, y) || isPayloadOf(y, x));
+    }
+
+    /**
+     * Whether {@code own} is a program's own event for the message the runtime reports as
+     * {@code decoded}. A program publishes the payload alone, which a kgn-attach 2 agent sends as
+     * {@code payload:text=7} (nothing for an empty payload); the runtime's record has every field
+     * of the image: {@code topic:string=key;payload:string=7}.
+     */
+    private static boolean isPayloadOf(Traffic own, Traffic decoded) {
+        String payload;
+        if (own.rawFields().isEmpty()) {
+            payload = "";
+        } else if (own.fields().size() == 1 && own.fields().getFirst().path().equals("payload")
+                && own.fields().getFirst().type().equals("text")) {
+            payload = own.fields().getFirst().value();
+        } else {
+            return false;
+        }
+        return decoded.fields().stream().anyMatch(f -> f.path().equals("payload") && f.value().equals(payload));
     }
 
     /** The {@code route} records seen while watching, oldest first (at most {@link #ROUTE_HISTORY}). */
