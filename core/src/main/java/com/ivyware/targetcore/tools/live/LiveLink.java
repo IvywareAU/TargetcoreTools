@@ -16,9 +16,14 @@ import java.util.function.Consumer;
  * The language server's own attachment to a node (L3): a {@link DebugSession} that watches
  * traffic into {@link LiveStats} and polls {@code DbgPumps} for queue depths. A node takes one
  * adapter at a time (debug-hub v0 §1), so this can't run while the debugger is attached.
+ * A C++23 node (kgn-attach) is polled for {@code tree} too, every {@link #TREE_EVERY} polls, for
+ * the live hubs per class (PLAN-CPP23.md N3); a request the node's {@code cap} lacks is never sent,
+ * so a kgn-attach 1 program (no {@code pumps}) stays attached.
  */
 public final class LiveLink implements AutoCloseable {
     public static final long POLL_MS = 2000;
+    /** The tree is polled on the first poll and then every this many: 10 s. */
+    public static final int TREE_EVERY = 5;
 
     private final DebugSession session;
     private final LiveStats stats;
@@ -29,6 +34,7 @@ public final class LiveLink implements AutoCloseable {
     private volatile Runnable onLost = () -> { };
     private volatile boolean closed;
     private long seenVersion; // 0: nothing counted yet
+    private int polls;
 
     private LiveLink(DebugSession session, LiveStats stats, Hello hello, Consumer<String> log) {
         this.session = session;
@@ -75,7 +81,9 @@ public final class LiveLink implements AutoCloseable {
     private void poll() {
         if (closed) return;
         try {
-            stats.onPumps(session.pumps());
+            if (session.caps().contains("pumps")) stats.onPumps(session.pumps());
+            if (session.caps().contains("tree") && session.isCpp23() && polls % TREE_EVERY == 0) stats.onTree(session.tree());
+            polls++;
             long v = stats.version();
             if (v != seenVersion) {
                 seenVersion = v;

@@ -8,8 +8,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.ivyware.targetcore.tools.debug.FakeDebugLink;
 import com.ivyware.targetcore.tools.debug.Records;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -55,7 +53,10 @@ class DapProtocolTest {
         volatile CountDownLatch outputs = new CountDownLatch(0);
         final LinkedBlockingQueue<StoppedEventArguments> stopped = new LinkedBlockingQueue<>();
 
+        final List<org.eclipse.lsp4j.debug.ProcessEventArguments> processes = new CopyOnWriteArrayList<>();
+
         @Override public void initialized() { initialized.countDown(); }
+        @Override public void process(org.eclipse.lsp4j.debug.ProcessEventArguments args) { processes.add(args); }
         @Override public void stopped(StoppedEventArguments args) { stopped.add(args); }
 
         StoppedEventArguments nextStop() throws InterruptedException {
@@ -72,10 +73,11 @@ class DapProtocolTest {
         assumeTrue(Files.isDirectory(LAN), "corpus folder missing: " + LAN + " (SKIPPED, not passed)");
         FakeDebugLink node = new FakeDebugLink();
 
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         var server = new TargetcoreDebugServer((args, log) -> {
             assertEquals(7790, args.port());
             assertEquals("Lan.Debug", args.address());
@@ -97,6 +99,11 @@ class DapProtocolTest {
         dap.attach(Map.of("port", 7790, "address", "Lan.Debug", "sourceRoots", List.of(LAN.toString())))
                 .get(60, TimeUnit.SECONDS);
         assertTrue(client.initialized.await(5, TimeUnit.SECONDS));
+        // Visual Studio's Debug Adapter Host needs a process event, or the session has no process and no threads.
+        assertEquals(1, client.processes.size(), "process event before initialized");
+        assertEquals("LanNode.exe", client.processes.getFirst().getName());
+        assertEquals(4242, client.processes.getFirst().getSystemProcessId());
+        assertEquals("attach", client.processes.getFirst().getStartMethod().toString().toLowerCase(java.util.Locale.ROOT));
         assertTrue(client.output.getFirst().getOutput().contains("attached to C:\\nodes\\LanNode.exe (pid 4242"));
         dap.configurationDone(new ConfigurationDoneArguments()).get(5, TimeUnit.SECONDS);
 
@@ -175,6 +182,21 @@ class DapProtocolTest {
         Variable[] msg = vars(dap, scopes[1].getVariablesReference());
         assertEquals("P2Pmsg_LanHello  (\"LanHello\")", msg[0].getValue());
 
+        // Visual Studio: a Watch or a hover names a field of the held message (never a console
+        // command), and a Watch value is edited with setExpression.
+        assertEquals("3", evaluate(dap, frames[0].getId(), "watch", "h.ver"));
+        assertEquals("7", evaluate(dap, frames[0].getId(), "hover", "corr"));
+        var bad = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> evaluate(dap, frames[0].getId(), "watch", "inject image Lan Lan.Client Lan LanHello 00"));
+        assertTrue(bad.getMessage().contains("is not a field of the held message"), bad.getMessage());
+        var se = new org.eclipse.lsp4j.debug.SetExpressionArguments();
+        se.setFrameId(frames[0].getId());
+        se.setExpression("corr");
+        se.setValue("9");
+        assertEquals("9", dap.setExpression(se).get(10, TimeUnit.SECONDS).getValue());
+        assertEquals("9", evaluate(dap, frames[0].getId(), "watch", "corr"));
+        assertTrue(node.requests.stream().anyMatch(r -> r.startsWith("DbgEdit")), node.requests.toString());
+
         var na = new NextArguments();
         na.setThreadId(100);
         dap.next(na).get(10, TimeUnit.SECONDS);
@@ -204,7 +226,7 @@ class DapProtocolTest {
         assertEquals(List.of("DbgHello", "DbgWatch 1", "DbgBreak bp\tLanHello\n", "DbgResume continue\t100\n",
                         "DbgResume step\t100\n", "DbgResume continue\tall\n", "DbgPause", "DbgResume continue\tall\n",
                         "DbgWatch 0", "DbgBye"),
-                node.requests.stream().filter(r -> !r.equals("DbgPumps") && !r.equals("DbgTree")).toList());
+                node.requests.stream().filter(r -> !r.equals("DbgPumps") && !r.equals("DbgTree") && !r.startsWith("DbgEdit")).toList());
         assertTrue(node.requests.stream().filter(r -> r.equals("DbgPumps")).count() >= 3, node.requests.toString());
         assertEquals("DbgBye", node.requests.getLast());
         assertTrue(node.closed);
@@ -214,10 +236,11 @@ class DapProtocolTest {
     void aV0NodeServesNoBreakpoints() throws Exception {
         FakeDebugLink node = new FakeDebugLink();
         node.breaks = false;
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
         var server = new TargetcoreDebugServer((args, log) -> node, System.err);
         var sl = DSPLauncher.createServerLauncher(server, serverIn, serverOut);
         server.connect(sl.getRemoteProxy());
@@ -254,5 +277,13 @@ class DapProtocolTest {
         a.setExpression(expr);
         a.setContext("repl");
         return dap.evaluate(a).get(10, TimeUnit.SECONDS).getResult();
+    }
+
+    private static String evaluate(IDebugProtocolServer dap, int frame, String context, String expression) throws Exception {
+        var ea = new org.eclipse.lsp4j.debug.EvaluateArguments();
+        ea.setFrameId(frame);
+        ea.setContext(context);
+        ea.setExpression(expression);
+        return dap.evaluate(ea).get(10, TimeUnit.SECONDS).getResult();
     }
 }

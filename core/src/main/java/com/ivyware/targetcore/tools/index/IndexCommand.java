@@ -119,11 +119,58 @@ public final class IndexCommand {
             out.printf("  %s: chain %s ends at %s (%s)%n", m.className(), c.classNames(), c.lastClass(),
                     c.end() == ChainEnd.CYCLE ? "cycle" : "no map or class found");
         }
+        printCpp23(index, out);
         List<Warning> warnings = index.warnings();
         out.println("Warnings: " + warnings.size());
         for (Warning w : warnings) {
             out.printf("  %s:%d: %s%n", rel(index, w.loc().file()), w.loc().line(), w.message());
         }
+    }
+
+    /** The C++23 dialect: file dialects, msg:: constants, comparisons, sends and dynamic tests. */
+    static void printCpp23(Index index, PrintStream out) {
+        Map<Model.Dialect, Integer> byDialect = new EnumMap<>(Model.Dialect.class);
+        index.dialects().values().forEach(d -> byDialect.merge(d, 1, Integer::sum));
+        out.println("C++23 dialect:");
+        out.println("  files by dialect: " + byDialect);
+        if (index.typeConstants().isEmpty() && index.typeSites().isEmpty()) {
+            out.println("  no msg:: constants or type sites");
+            return;
+        }
+        Map<String, Integer> constsPerFile = new TreeMap<>();
+        index.typeConstants().forEach(c -> constsPerFile.merge(rel(index, c.loc().file()), 1, Integer::sum));
+        out.printf("  msg:: constants: %d %s%n", index.typeConstants().size(), constsPerFile);
+        List<Index.TypeSite> compares = index.typeSites().stream()
+                .filter(x -> x.use().kind() == Model.UseKind.COMPARE && x.use().form() != Model.TypeForm.DYNAMIC).toList();
+        for (Model.TypeForm form : List.of(Model.TypeForm.CONSTANT, Model.TypeForm.LITERAL)) {
+            List<Index.TypeSite> c = compares.stream().filter(x -> x.use().form() == form).toList();
+            if (c.isEmpty()) continue;
+            long eq = c.stream().filter(x -> x.use().op().equals("==")).count();
+            Map<String, Integer> perFile = new TreeMap<>();
+            c.forEach(x -> perFile.merge(rel(index, x.use().loc().file()), 1, Integer::sum));
+            java.util.Set<String> types = new java.util.TreeSet<>();
+            c.forEach(x -> types.add(form == Model.TypeForm.CONSTANT ? x.use().ref() : x.wire()));
+            out.printf("  comparisons against %s: %d (%d ==, %d !=) in %d files %s%n",
+                    form == Model.TypeForm.CONSTANT ? "msg:: constants" : "literals", c.size(), eq, c.size() - eq,
+                    perFile.size(), perFile);
+            out.printf("    distinct types: %d %s%n", types.size(), types);
+        }
+        List<String> neverCompared = index.typeConstants().stream().map(Model.TypeConstDef::key)
+                .filter(k -> compares.stream().noneMatch(x -> x.use().ref().equals(k))).distinct().sorted().toList();
+        out.printf("  constants never compared: %d %s%n", neverCompared.size(), neverCompared);
+        Map<String, Integer> sends = new TreeMap<>();
+        index.typeSites().stream().filter(x -> x.use().kind() == Model.UseKind.SEND)
+                .forEach(x -> sends.merge(x.use().form().name().toLowerCase(java.util.Locale.ROOT), 1, Integer::sum));
+        out.println("  send sites: " + sends);
+        List<Index.TypeSite> dyn = index.dynamicComparisons();
+        out.println("  dynamic comparisons: " + dyn.size());
+        dyn.forEach(x -> out.printf("    %s %s %s in %s at %s:%d%n", x.use().subject(), x.use().op(), x.use().text(),
+                x.use().function(), rel(index, x.use().loc().file()), x.use().loc().line()));
+        List<Index.TypeSite> unresolved = index.unresolvedTypeRefs();
+        out.println("  unresolved msg:: references: " + unresolved.size());
+        unresolved.forEach(x -> out.printf("    %s at %s:%d%n", x.use().text(), rel(index, x.use().loc().file()), x.use().loc().line()));
+        long shared = index.typeConstants().stream().filter(c -> !index.definitionsWithLiteral(c.wire()).isEmpty()).count();
+        out.printf("  constants with a legacy counterpart in this index: %d%n", shared);
     }
 
     private static String rel(Index index, Path file) {

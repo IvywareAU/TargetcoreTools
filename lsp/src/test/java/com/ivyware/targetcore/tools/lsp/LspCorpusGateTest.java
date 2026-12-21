@@ -9,8 +9,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -72,10 +70,11 @@ class LspCorpusGateTest {
         for (Path p : List.of(DSP, WEB, LAN, TARGETCORE)) {
             assumeTrue(Files.isDirectory(p), "corpus folder missing: " + p + " (SKIPPED, not passed)");
         }
-        var serverIn = new PipedInputStream(1 << 20);
-        var clientOut = new PipedOutputStream(serverIn);
-        var clientIn = new PipedInputStream(1 << 20);
-        var serverOut = new PipedOutputStream(clientIn);
+        var pipes = TestPipes.open();
+        var serverIn = pipes.serverIn();
+        var serverOut = pipes.serverOut();
+        var clientIn = pipes.clientIn();
+        var clientOut = pipes.clientOut();
 
         server = new TargetcoreLanguageServer(System.err, code -> { });
         var serverLauncher = LSPLauncher.createServerLauncher(server, serverIn, serverOut);
@@ -201,7 +200,7 @@ class LspCorpusGateTest {
         Path f = WEB.resolve("WebSessionHub.cpp");
         int line = lineOf(f, "P2Pmsg_BCast");
         var defs = definition(f, at(f, line, "P2Pmsg_BCast"));
-        assertEquals(List.of("P2PeerMsg.h:649"), defs.stream().map(LspCorpusGateTest::where).toList());
+        assertEquals(List.of("P2PeerMsg.h:726"), defs.stream().map(LspCorpusGateTest::where).toList());
         assertTrue(Positions.path(defs.getFirst().getUri()).startsWith(TARGETCORE));
     }
 

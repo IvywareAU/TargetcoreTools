@@ -300,4 +300,28 @@ class BreakControllerTest {
         DebugException e = assertThrows(DebugException.class, () -> session.setBreakTopics(List.of("X")));
         assertTrue(e.getMessage().contains("does not serve 'break'"), e.getMessage());
     }
+    @Test
+    void aCpp23BreakpointNamesAMsgConstantOrABareTopic() {
+        var scanner = new com.ivyware.targetcore.tools.index.CppFileScanner();
+        try {
+            java.nio.file.Path root = java.nio.file.Path.of("C:\\snippets23");
+            var web = new com.ivyware.targetcore.tools.index.Index(List.of(root), List.of(scanner.scan(root.resolve("web.hpp"), """
+                    namespace web { namespace msg {
+                    inline constexpr std::string_view dispatch = "WebDispatch";
+                    } }
+                    """)), List.of());
+            MessageBreakpoint b = MessageBreakpoint.parse(1, "msg::dispatch@Root.Web", null, null, web);
+            assertTrue(b.verified(), b.error().orElse(""));
+            assertEquals("WebDispatch", b.topic());
+            assertEquals("Root.Web", b.hub().orElseThrow());
+            assertEquals("WebDispatch", MessageBreakpoint.parse(2, "web::msg::dispatch", null, null, web).topic());
+            MessageBreakpoint none = MessageBreakpoint.parse(3, "msg::nothing", null, null, web);
+            assertTrue(!none.verified() && none.error().orElseThrow().contains("not a msg:: constant"), none.error().orElse(""));
+            MessageBreakpoint key = MessageBreakpoint.parse(4, "key@calc.alu", null, null, web);
+            assertEquals("key", key.topic(), "Calculator's bare topics are wire names as written");
+            assertEquals("calc.alu", key.hub().orElseThrow());
+        } finally {
+            scanner.close();
+        }
+    }
 }

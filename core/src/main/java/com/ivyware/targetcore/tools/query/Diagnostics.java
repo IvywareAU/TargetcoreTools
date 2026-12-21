@@ -12,6 +12,8 @@ import com.ivyware.targetcore.tools.index.Model.MapEntry;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
 import com.ivyware.targetcore.tools.index.Model.MethodDecl;
 import com.ivyware.targetcore.tools.index.Model.SourceLoc;
+import com.ivyware.targetcore.tools.index.Model.TypeConstDef;
+import com.ivyware.targetcore.tools.index.Model.TypeForm;
 import com.ivyware.targetcore.tools.index.Model.UseKind;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -41,6 +43,14 @@ public final class Diagnostics {
     public static final String CONFLICT = "conflict";
     public static final String DUPLICATE = "duplicate";
     public static final String SIGNATURE = "signature";
+    /** C++23 (PLAN-CPP23.md N2): a topic literal that spells a {@code msg::} constant's wire name. */
+    public static final String LITERAL_CONSTANT = "literal-constant";
+    /** C++23: a type that is sent but that nothing compares against, on either line. */
+    public static final String UNCOMPARED = "uncompared";
+    /** C++23: a type that is compared against but that nothing sends, on either line. */
+    public static final String UNSENT = "unsent";
+    /** A hub container that {@code container::validate()} rejects (see {@link ContainerCheck}). */
+    public static final String CONTAINER = "container";
 
     /** One finding; {@code length} is the length of the flagged text at {@code loc}. */
     public record Diagnostic(SourceLoc loc, int length, Severity severity, String code, String message) {
@@ -63,6 +73,8 @@ public final class Diagnostics {
         unresolved(index, out);
         definitions(index, out);
         signatures(index, out);
+        literalConstants(index, out);
+        cpp23Traffic(index, out);
         out.sort(Comparator.comparing(Diagnostic::loc).thenComparing(Diagnostic::code));
         return out;
     }
@@ -94,8 +106,10 @@ public final class Diagnostics {
                     if (u.kind() == UseKind.HANDLER || u.kind() == UseKind.COMPARE) received = true;
                 }
             }
-            if (received || sends == 0) continue;
             String literal = defs.stream().map(MessageIdDef::wireLiteral).filter(l -> l != null).findFirst().orElse(null);
+            // A C++23 hub comparing against the same wire name receives it too (one wire, two lines).
+            if (literal != null && !sitesOf(index, literal, UseKind.COMPARE).isEmpty()) received = true;
+            if (received || sends == 0) continue;
             if (peeks.stream().anyMatch(p -> peekMatches(p, literal))) continue;
             for (MessageIdDef d : defs) {
                 // Information, not a warning: a receiver may live outside the indexed sources (another
@@ -203,6 +217,103 @@ public final class Diagnostics {
             if (file.startsWith(abs) && (best == null || abs.getNameCount() > best.getNameCount())) best = abs;
         }
         return best != null ? best : file.getParent();
+    }
+
+    // ---- C++23: literal spells a constant (PLAN-CPP23.md N2) ---------------------------------
+
+    /**
+     * A topic literal at a comparison or a send ({@code send(dst, "x", ...)}) whose value is the
+     * wire name of a {@code msg::} constant: the constant exists, so a typo in either goes unseen.
+     * Only type sites count, never other strings (JSON keys, config keys, log text).
+     */
+    private static void literalConstants(Index index, List<Diagnostic> out) {
+        for (Index.TypeSite s : index.typeSites()) {
+            if (s.use().form() != TypeForm.LITERAL || Index.isLiteralArg(s.use())) continue;
+            List<TypeConstDef> c = index.typeConstantsWithWire(s.wire());
+            if (c.isEmpty()) continue;
+            TypeConstDef k = c.getFirst();
+            out.add(new Diagnostic(s.use().loc(), s.use().text().length(), Severity.WARNING, LITERAL_CONSTANT,
+                    s.use().text() + " spells the wire name of " + k.qualifiedName() + " ("
+                            + k.loc().file().getFileName() + ":" + k.loc().line() + "); use the constant"));
+        }
+    }
+
+    // ---- C++23: sent but never compared, compared but never sent ---------------------------
+
+    /** What the index knows about one wire name, on both lines. */
+    private record Traffic(int sends, int compares, int otherUses) {}
+
+    private static Traffic traffic(Index index, String wire) {
+        int sends = 0, compares = 0, other = 0;
+        for (Index.TypeSite s : index.typeSitesWithWire(wire)) {
+            switch (s.use().kind()) {
+                case SEND -> sends++;
+                case COMPARE, HANDLER -> compares++;
+                case USE -> other++;
+            }
+        }
+        for (MessageIdDef d : index.definitionsWithLiteral(wire)) {
+            if (!index.entriesFor(d.macroName()).isEmpty()) compares++;
+            for (IdUse u : index.usesOf(d.macroName())) {
+                switch (u.kind()) {
+                    case SEND -> sends++;
+                    case COMPARE, HANDLER -> compares++;
+                    case USE -> other++;
+                }
+            }
+        }
+        for (MapEntry p : index.entries()) {
+            if (p.kind() == EntryKind.PEEK && peekMatches(p, wire)) compares++;
+        }
+        return new Traffic(sends, compares, other);
+    }
+
+    /**
+     * Information, like legacy {@code unhandled}: a peer outside the indexed sources (another
+     * process, the other line, a test) may be the missing sender or receiver. Silent when a
+     * type is neither sent nor compared ({@code msg::wt_datagram}, declared for later), and
+     * {@code unsent} is silent when the type has any other use (stored, returned, passed on):
+     * the index can't tell that it is never sent.
+     */
+    private static void cpp23Traffic(Index index, List<Diagnostic> out) {
+        Set<String> wires = new java.util.TreeSet<>();
+        index.typeSites().stream().map(Index.TypeSite::wire).filter(w -> w != null).forEach(wires::add);
+        index.typeConstants().forEach(c -> wires.add(c.wire()));
+        // A dynamic comparison (m.topic != topic_) may receive any type: no uncompared finding for
+        // a type sent from a root that has one.
+        Set<Path> dynamicRoots = new java.util.HashSet<>();
+        index.dynamicComparisons().forEach(d -> dynamicRoots.add(rootOf(index, d.use().loc().file())));
+        for (String wire : wires) {
+            Traffic t = traffic(index, wire);
+            List<TypeConstDef> consts = index.typeConstantsWithWire(wire);
+            String name = consts.isEmpty() ? "\"" + wire + "\"" : consts.getFirst().key();
+            boolean maybeDynamic = sitesOf(index, wire, UseKind.SEND).stream()
+                    .anyMatch(s -> dynamicRoots.contains(rootOf(index, s.use().loc().file())));
+            if (t.sends() > 0 && t.compares() == 0 && !maybeDynamic) {
+                String msg = name + " is sent (" + t.sends() + (t.sends() == 1 ? " site" : " sites")
+                        + ") but no hub in the indexed sources compares against it; a peer outside them may";
+                if (!consts.isEmpty()) {
+                    consts.forEach(c -> out.add(new Diagnostic(c.loc(), c.name().length(), Severity.INFORMATION, UNCOMPARED, msg)));
+                } else {
+                    sitesOf(index, wire, UseKind.SEND).forEach(s -> out.add(new Diagnostic(s.use().loc(),
+                            s.use().text().length(), Severity.INFORMATION, UNCOMPARED, msg)));
+                }
+            }
+            if (t.compares() > 0 && t.sends() == 0 && t.otherUses() == 0) {
+                String msg = name + " is compared against (" + t.compares() + (t.compares() == 1 ? " site" : " sites")
+                        + ") but nothing in the indexed sources sends it; a peer outside them may";
+                if (!consts.isEmpty()) {
+                    consts.forEach(c -> out.add(new Diagnostic(c.loc(), c.name().length(), Severity.INFORMATION, UNSENT, msg)));
+                } else {
+                    sitesOf(index, wire, UseKind.COMPARE).forEach(s -> out.add(new Diagnostic(s.use().loc(),
+                            s.use().text().length(), Severity.INFORMATION, UNSENT, msg)));
+                }
+            }
+        }
+    }
+
+    private static List<Index.TypeSite> sitesOf(Index index, String wire, UseKind kind) {
+        return index.typeSitesWithWire(wire).stream().filter(s -> s.use().kind() == kind).toList();
     }
 
     // ---- handler signatures ----------------------------------------------------------------

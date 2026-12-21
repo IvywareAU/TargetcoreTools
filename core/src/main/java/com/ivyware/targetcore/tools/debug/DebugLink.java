@@ -28,6 +28,15 @@ public interface DebugLink extends AutoCloseable {
      */
     void setStopListener(Consumer<List<Record>> listener);
 
+    /**
+     * True when the other end is a C++23 program's attach agent (kgn-attach over a pipe or
+     * socket) rather than a legacy node's debug hub: the two speak one record grammar, but a
+     * C++23 message is a msgkernel image, so values and hints differ.
+     */
+    default boolean isCpp23() {
+        return false;
+    }
+
     /** Closes the link. Does not send {@code DbgBye}; see {@link DebugSession#detach}. */
     @Override
     void close();

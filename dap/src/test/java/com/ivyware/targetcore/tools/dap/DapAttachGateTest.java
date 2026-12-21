@@ -10,8 +10,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.ivyware.targetcore.tools.debug.AlexTestNode;
 import com.ivyware.targetcore.tools.debug.TargetcoreDebugLink;
 import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -276,10 +274,11 @@ class DapAttachGateTest {
         private final List<AutoCloseable> streams = new ArrayList<>();
 
         private Adapter() throws IOException {
-            var serverIn = new PipedInputStream(1 << 20);
-            var clientOut = new PipedOutputStream(serverIn);
-            var clientIn = new PipedInputStream(1 << 20);
-            var serverOut = new PipedOutputStream(clientIn);
+            var pipes = TestPipes.open();   // java.nio pipes: see TestPipes for why
+            var serverIn = pipes.serverIn();
+            var serverOut = pipes.serverOut();
+            var clientIn = pipes.clientIn();
+            var clientOut = pipes.clientOut();
             streams.addAll(List.of(clientOut, serverOut, serverIn, clientIn));
             var server = new TargetcoreDebugServer(TargetcoreDebugServer.TARGETCORE, System.out);
             var sl = DSPLauncher.createServerLauncher(server, serverIn, serverOut);

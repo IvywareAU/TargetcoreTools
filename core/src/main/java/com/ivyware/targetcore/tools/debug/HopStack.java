@@ -3,6 +3,7 @@ package com.ivyware.targetcore.tools.debug;
 import com.ivyware.targetcore.tools.debug.DebugModel.Stop;
 import com.ivyware.targetcore.tools.debug.DebugModel.Traffic;
 import com.ivyware.targetcore.tools.index.Index;
+import com.ivyware.targetcore.tools.index.Index.TypeSite;
 import com.ivyware.targetcore.tools.index.MapFamily;
 import com.ivyware.targetcore.tools.index.Model.ClassDecl;
 import com.ivyware.targetcore.tools.index.Model.IdUse;
@@ -10,6 +11,8 @@ import com.ivyware.targetcore.tools.index.Model.MapDef;
 import com.ivyware.targetcore.tools.index.Model.MapEntry;
 import com.ivyware.targetcore.tools.index.Model.MessageIdDef;
 import com.ivyware.targetcore.tools.index.Model.SourceLoc;
+import com.ivyware.targetcore.tools.index.Model.TypeForm;
+import com.ivyware.targetcore.tools.index.Model.TypeUse;
 import com.ivyware.targetcore.tools.index.Model.UseKind;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -40,7 +43,9 @@ public final class HopStack {
     public static List<Frame> of(Stop stop, String hubClass, List<Traffic> routes, Index index) {
         List<Frame> frames = new ArrayList<>();
         String topicName = topicName(stop.topic(), index);
-        frames.add(handler(stop.topic(), hubClass, index).orElseGet(() -> new Frame(Kind.HANDLER,
+        frames.add(handler(stop.topic(), hubClass, index)
+                .or(() -> cpp23Handler(stop.topic(), hubClass, index))
+                .orElseGet(() -> new Frame(Kind.HANDLER,
                 (hubClass == null ? stop.hub() : hubClass) + ": no map entry for " + topicName
                         + (index == null ? " (no source index)" : " in the index (a virtual handler, or sources not indexed)"),
                 Optional.empty())));
@@ -62,9 +67,12 @@ public final class HopStack {
         return frames;
     }
 
-    /** The single frame of a pump that is paused but holds no message yet. */
+    /**
+     * The single frame of a pump that is paused but holds no message yet. The pump's name is the
+     * thread's own name, so the frame does not repeat it (Visual Studio shows both side by side).
+     */
     public static List<Frame> waiting(String pumpName) {
-        return List.of(new Frame(Kind.WAITING, pumpName + ": no message held yet; it stops at its next message",
+        return List.of(new Frame(Kind.WAITING, "waiting: no message held yet; it stops at its next message",
                 Optional.empty()));
     }
 
@@ -126,6 +134,41 @@ public final class HopStack {
         return Optional.empty();
     }
 
+    /**
+     * The handler of a C++23 hub, which has no map: the test of the topic in the hub class's own
+     * functions, then its bases'. An {@code ==} test wins over a {@code !=} early return; failing
+     * both, a comparison against a member ({@code m.topic != topic_}) is shown as dynamic.
+     */
+    static Optional<Frame> cpp23Handler(String topic, String hubClass, Index index) {
+        if (index == null || hubClass == null) return Optional.empty();
+        List<TypeSite> literal = index.typeSitesWithWire(topic).stream()
+                .filter(s -> s.use().kind() == UseKind.COMPARE).toList();
+        List<TypeSite> dynamic = index.dynamicComparisons();
+        Set<String> seen = new HashSet<>();
+        for (String c = simpleName(hubClass); c != null && seen.add(c); ) {
+            String cls = c;
+            Optional<TypeSite> hit = inClass(literal, cls, "==").or(() -> inClass(literal, cls, "!="))
+                    .or(() -> inClass(dynamic, cls, null));
+            if (hit.isPresent()) {
+                TypeUse u = hit.get().use();
+                String test = u.subject() + " " + u.op() + " " + u.text()
+                        + (u.form() == TypeForm.DYNAMIC ? ", dynamic" : "");
+                return Optional.of(new Frame(Kind.HANDLER, u.function() + "  [" + test + "]", Optional.of(u.loc())));
+            }
+            c = index.classNamed(c).map(ClassDecl::bases).filter(b -> !b.isEmpty())
+                    .map(b -> simpleName(b.getFirst())).orElse(null);
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<TypeSite> inClass(List<TypeSite> sites, String cls, String op) {
+        return sites.stream()
+                .filter(s -> op == null || op.equals(s.use().op()))
+                .filter(s -> s.use().function() != null && s.use().function().contains("::")
+                        && simpleName(s.use().function().substring(0, s.use().function().lastIndexOf("::"))).equals(cls))
+                .findFirst();
+    }
+
     /** The send site of the message when the index has exactly one; with several, none is "the" origin. */
     static Optional<SourceLoc> sendSite(String topic, Index index) {
         if (index == null) return Optional.empty();
@@ -134,6 +177,9 @@ public final class HopStack {
             for (IdUse u : index.usesOf(d.macroName())) {
                 if (u.kind() == UseKind.SEND) sends.add(u.loc());
             }
+        }
+        for (TypeSite s : index.typeSitesWithWire(topic)) {
+            if (s.use().kind() == UseKind.SEND) sends.add(s.use().loc());
         }
         return sends.size() == 1 ? Optional.of(sends.getFirst()) : Optional.empty();
     }

@@ -149,7 +149,8 @@ class EditingTest {
         assertTrue(hover.contains("**Live** (LanNode.exe, pid 7)"), hover);
         assertTrue(hover.contains("Seen 5, last 2 s ago, 0.5/s over the last 10 s"), hover);
         assertTrue(hover.contains("- dispatched at `Lan.Node`, queue depth 3"), hover);
-        assertTrue(hover.contains("- dispatched at `Lan.Other`\n"), hover);
+        assertTrue(hover.contains("- dispatched at `Lan.Node`, queue depth 3, 4 times\n"), "deliveries per hub: " + hover);
+        assertTrue(hover.contains("- dispatched at `Lan.Other`, 1 time\n"), hover);
 
         List<Lens> lenses = editing.lenses(hub(), live);
         assertEquals("P2Pmsg_LanHello: 2 senders, 1 handler · 5 seen, 0.5/s", lenses.getFirst().title());
